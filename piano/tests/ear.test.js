@@ -87,3 +87,32 @@ test('slow spots and the starting speed follow the player', () => {
   learn('d', 0); learn('e', 0); learn('f', 0);
   assert.equal(chunkState('s', c('n'), 5).ease, -0.1);
 });
+
+test('after the last note of a loop the first one counts at once, and so does the arrow', async () => {
+  const s = song('bar 1\nR: C4/2 D4/2\n');
+  const snd = { now: 0, latency: 0, unlock: async () => true, begin() {}, stop() {}, mute() {}, cutBacking() {}, click() {}, note() {}, band() {} };
+  const e = new Engine(snd);
+  Object.assign(e.opts, { wait: true, loop: true });
+  e.load(compile(s, [0]));
+  let rounds = 0;
+  e.on.loop = () => rounds++;
+  await e.play();
+  clearInterval(e.timer);
+  e.accept(); snd.now += 1; e.accept();
+  assert.equal(e.targets.length, 0);
+  assert.deepEqual([...e.aim.need], [60]);
+  snd.now += 0.3; // D4 would last much longer
+  assert.ok(e.press(60).ok);
+  assert.equal(rounds, 1);
+  assert.deepEqual([...e.aim.need], [62]);
+  e.pause();
+  assert.equal(e.aim, null);
+});
+
+test('slow spots stand out from how this person usually plays', () => {
+  state.progress = {};
+  noteWaits('u', new Map([0, 1, 2, 3, 4, 5].map((b) => [b, [6, 4]])));
+  assert.deepEqual(slowBars('u', 20), []); // slow everywhere is not a slow spot
+  noteWaits('u', new Map([[2, [16, 4]]]));
+  assert.deepEqual(slowBars('u', 20), [2]);
+});

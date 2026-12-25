@@ -212,9 +212,11 @@ export function openPlayer(song, params) {
   async function toggle() {
     if (!eng.playing) {
       goBig();
+      if (opening) return; // the microphone is just being opened
       if (eng.opts.wait && !midi.name && !mic.on) { // the microphone was closed while the app was in the background
         await sound.unlock();
-        const wrong = await mic.open(sound.ctx);
+        const wrong = await openMic();
+        if (!node.isConnected) { mic.close(); return; }
         if (wrong) { setWait(false); toast(wrong, 4500); return; }
       }
     }
@@ -237,10 +239,17 @@ export function openPlayer(song, params) {
   eng.on.speed = () => (ramp && eng.speed < ramp - 0.001 ? Math.min(ramp, Math.round((eng.speed + 0.05) * 100) / 100) : 0);
   eng.on.blocked = () => { toast('The sound could not start. Close other apps that play sound, then tap again.', 4500); sync(); };
   sound.onlost = () => { if (eng.playing) { eng.pause(); showHint('Paused. Tap to go on.'); } };
+  mic.onlost = () => {
+    if (!eng.opts.wait || midi.name) return;
+    eng.pause();
+    showHint('The microphone stopped. Tap to try again.');
+  };
   midi.onchange = () => {
+    if (midi.name) mic.close(); // the cable knows better
     if (midi.name || !eng.opts.wait || mic.on) return;
     eng.pause(); eng.opts.wait = waiting = false;
     keys.held.clear(); keys.wrong.clear(); keys.draw();
+    sync();
     toast('The piano was disconnected.');
   };
   eng.on.loop = () => {
@@ -405,7 +414,10 @@ export function openPlayer(song, params) {
   }
 
   // --- Wait for me: a connected piano tells us, otherwise the microphone listens ---
+  let opening = false;
+  const openMic = async () => { opening = true; try { return await mic.open(sound.ctx); } finally { opening = false; } };
   async function setWait(on) {
+    if (opening) return;
     eng.pause();
     if (!on) { eng.opts.wait = waiting = false; mic.close(); sync(); toast('Wait for me off', 1200); return; }
     if (!midi.name && !S.micKnown) {
@@ -418,7 +430,7 @@ export function openPlayer(song, params) {
     }
     if (!midi.name) {
       await sound.unlock();
-      const wrong = await mic.open(sound.ctx);
+      const wrong = await openMic();
       if (wrong || !node.isConnected) { if (!node.isConnected) mic.close(); else toast(wrong, 4500); sync(); return; }
     }
     eng.opts.wait = waiting = true;
@@ -428,21 +440,22 @@ export function openPlayer(song, params) {
   const waits = new Map(); // bar in the song -> [seconds waited, times]
   eng.on.target = (b, late, skipped) => {
     const w = waits.get(comp.bars[b].bi) || waits.set(comp.bars[b].bi, [0, 0]).get(comp.bars[b].bi);
-    w[0] += Math.min(6, skipped ? Math.max(2, late) : late); w[1]++;
+    if (late > 15) return; // went away for a while
+    w[0] += Math.min(6, late); w[1]++;
   };
   const keepWaits = () => { noteWaits(song.id, waits); waits.clear(); };
   let aim = null;
   let since = 0;
   const listening = setInterval(() => {
     if (!eng.playing || !eng.opts.wait) { aim = null; return; }
-    const t = eng.targets[0];
+    const t = eng.aim;
     if (!t) return;
     if (t !== aim) { aim = t; since = performance.now(); if (mic.on) mic.ear.expect(t.need); }
     if (midi.name || !mic.on) return;
-    if (mic.hear()) { eng.accept(); vibrate(8); return; }
+    if (mic.hear()) { eng.accept(); return; }
     if (performance.now() - since > 7000) {
       since = performance.now() + 20000;
-      toast(mic.level < 0.01 ? 'I can hardly hear the piano. Move the phone closer.' : 'Still waiting for this note. Play it again, or tap the arrow to go on.', 4000);
+      toast(!mic.heard && mic.level < 0.01 ? 'I can hardly hear anything. Is the phone close to the piano?' : 'Still waiting for this note. Play it again, or tap the arrow to go on.', 4000);
     }
   }, 25);
 
@@ -560,6 +573,7 @@ export function openPlayer(song, params) {
       if (!/^#\/play\//.test(location.hash)) { mic.close(); waiting = false; }
       midi.listener = null;
       midi.onchange = null;
+      mic.onlost = null;
       sound.onlost = null;
       ro.disconnect();
       document.removeEventListener('visibilitychange', onHide);

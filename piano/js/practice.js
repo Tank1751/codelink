@@ -35,12 +35,16 @@ export function pace(songId) {
 export function noteWaits(songId, waits) {
   if (!waits.size) return;
   const slow = (progressOf(songId).slow ||= {});
-  for (const [bar, [sum, n]] of waits) slow[bar] = Math.round(((slow[bar] ?? sum / n) * 0.5 + (sum / n) * 0.5) * 100) / 100;
+  // One slip of the finger or the microphone is not a slow spot: few notes count for less.
+  for (const [bar, [sum, n]] of waits) if (n) { const w = sum / (n + 2); slow[bar] = Math.round(((slow[bar] ?? w) * 0.5 + w * 0.5) * 100) / 100; }
   saveProgress();
 }
 /** The bars that hold this person up most, worst first. */
 export function slowBars(songId, count) {
-  return Object.entries(progressOf(songId).slow || {}).map(([b, s]) => [+b, s]).filter(([b, s]) => b < count && s >= 0.8).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([b]) => b);
+  const all = Object.entries(progressOf(songId).slow || {}).map(([b, s]) => [+b, s]).filter(([b]) => b < count);
+  // Slower than this person usually is.
+  const usual = all.length > 3 ? all.map(([, s]) => s).sort((a, b) => a - b)[all.length >> 1] : 0;
+  return all.filter(([, s]) => s >= Math.max(0.5, usual * 1.5)).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([b]) => b);
 }
 export function chunkState(songId, chunk, total) {
   const p = progressOf(songId).chunks[chunk.id];
@@ -69,11 +73,12 @@ export function markStep(songId, chunk, steps, result, speed = null) {
 }
 /** After an edit, parts whose bars were all learned before stay learned. */
 export function carryProgress(songId, before, after) {
-  const ch = state.progress[songId]?.chunks;
+  const sp = state.progress[songId];
+  const ch = sp?.chunks;
   if (!ch) return;
   const last = (l) => (l.length ? l[l.length - 1].to : -1);
   if (last(before) !== last(after)) { // bars were added or removed: the numbers no longer match
-    if (state.progress[songId].slow) { delete state.progress[songId].slow; return saveProgress(); }
+    if (sp.slow) { delete sp.slow; return saveProgress(); }
     return;
   }
   let changed = false;

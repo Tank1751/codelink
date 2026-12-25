@@ -148,7 +148,7 @@ export class Engine {
         const v = this.on.speed?.();
         if (v) this.speed = v;
         this.next = this.round(this.startSec, Math.max(now, endAt));
-        if (this.opts.wait) { this.cur = this.next; this.next = null; this.on.loop?.(); this.arm(this.startSec); }
+        if (this.opts.wait) this.again(this.next);
       } else if (!this.opts.loop && here >= this.endSec) { this.finish(); return; }
     }
     if (this.opts.wait) return;
@@ -252,6 +252,13 @@ export class Engine {
 
   // --- Wait mode (a connected piano, or the microphone) ---
   arm(fromSec) {
+    this.targets = this.targetsFrom(fromSec);
+    this.first = this.targetsFrom(this.startSec)[0];
+    this.hold = this.targets.length ? this.targets[0].s : null;
+    this.fresh = true; // finding the first note takes everyone a moment
+  }
+
+  targetsFrom(fromSec) {
     const c = this.comp;
     const tk = c.secToTick(fromSec);
     const at = new Map();
@@ -261,16 +268,32 @@ export class Engine {
       const t = Math.max(n.t, tk);
       (at.get(t) || at.set(t, []).get(t)).push(n);
     }
-    this.targets = [...at].sort((a, b) => a[0] - b[0]).map(([t, ns]) => ({ s: c.tickToSec(t), need: new Set(ns.map((n) => n.midi)), bar: ns[0].bar }));
-    this.hold = this.targets.length ? this.targets[0].s : null;
-    this.fresh = true; // finding the first note takes everyone a moment
+    return [...at].sort((a, b) => a[0] - b[0]).map(([t, ns]) => ({ s: c.tickToSec(t), need: new Set(ns.map((n) => n.midi)), bar: ns[0].bar }));
+  }
+
+  /** The next round of a loop, while waiting for each note. */
+  again(round) {
+    this.cur = round;
+    this.next = null;
+    this.on.loop?.();
+    const heard = this.first; // perhaps already half played
+    this.arm(this.startSec);
+    if (heard && this.targets.length) this.targets[0] = heard;
+  }
+
+  /** What to listen for: after a loop's last note already its first one, so nobody has to sit out a long final note. */
+  get aim() {
+    if (!this.playing || !this.opts.wait) return null;
+    return this.targets[0] || (this.opts.loop && this.first) || null;
   }
 
   /** The expected notes were played (or skipped): the music goes on from here, early or late. */
   accept(skipped = false) {
-    const t = this.opts.wait && this.playing && this.targets[0];
-    if (!t) return null;
+    if (!this.aim) return null;
     const now = this.sound.now;
+    if (!this.targets.length) this.again(this.round(this.startSec, now));
+    const t = this.targets[0];
+    if (!t) return null;
     const late = Math.max(0, now - (this.cur.at + (t.s - this.cur.sec) / this.cur.speed));
     this.targets.shift();
     this.cur.sec = t.s;
@@ -283,7 +306,7 @@ export class Engine {
 
   press(midi) {
     if (!this.opts.wait || !this.playing) return null;
-    const t = this.targets[0];
+    const t = this.aim;
     if (!t) return null;
     if (!t.need.has(midi)) return { ok: false, bar: t.bar };
     t.need.delete(midi);
