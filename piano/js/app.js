@@ -266,7 +266,8 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme
 function settingsPage() {
   const S = state.settings;
   const set = (k) => (v) => { S[k] = v; saveSettings(); if (k === 'theme') applyTheme(); };
-  const pick = el('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async () => {
+  // No file type filter: Android labels downloads in its own way and would hide the backup.
+  const pick = el('input', { type: 'file', hidden: true, onchange: async () => {
     const f = pick.files[0]; if (!f) return;
     const done = (r) => { chunkCache.clear(); applyTheme(); toast(`Restored ${plural(r.n, 'song')}`); route(); };
     try {
@@ -279,7 +280,7 @@ function settingsPage() {
           btn('Keep what is on this phone', () => s.close(), 'wide'), btn("Use the backup's version", () => { use = true; s.close(); }, 'ghost wide')],
         { onclose: () => settle().then(async () => done(use ? await importBackup(data, true) : r)).catch((e) => toast(e.message, 4500)) });
       }
-    } catch (e) { toast(e instanceof SyntaxError ? 'That file is not a Kanade backup.' : e.message, 4500); }
+    } catch (e) { toast(e instanceof SyntaxError ? 'That is not a Kanade backup. Single songs go in with "Add a song", then "Open a file".' : e.message, 5000); }
     pick.value = '';
   } });
   const m = el('p.muted.tight');

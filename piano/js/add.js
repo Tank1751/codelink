@@ -139,11 +139,13 @@ export async function openAdd(params) {
   }
 
   // --- Files ---
-  const fpick = el('input', { type: 'file', accept: '.musicxml,.xml,.mxl,.mid,.midi,.txt,audio/midi,text/plain,application/octet-stream', hidden: true, onchange: async () => {
+  // No file type filter: Android labels downloads in its own way and would hide some of them.
+  const fpick = el('input', { type: 'file', hidden: true, onchange: async () => {
     const f = fpick.files[0]; fpick.value = '';
     if (!f) return;
     try {
       const r = await importFile(f);
+      if (/^\s*\{\s*"kanade"/.test(r.text || '')) throw new Error('This is a backup. Open it in the settings, under Backup, with "Restore".');
       const song = r.song || parseSongText(r.text).song;
       if (!song.bars.length) throw new Error('No music found in this file. Use MusicXML, MIDI or a Kanade text file.');
       await finish(song, null, false);
