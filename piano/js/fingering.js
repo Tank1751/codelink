@@ -1,7 +1,7 @@
 // Suggests fingers (1 = thumb ... 5 = little finger) for each hand.
 // A shortest-path search over every possible hand shape, using the finger-span
 // figures of Parncutt et al. (1997) for what is comfortable between two fingers.
-import { compile } from './model.js';
+import { compile, barSignature } from './model.js';
 
 // [min practical, min comfortable, min relaxed, max relaxed, max comfortable, max practical] in semitones
 const SPAN = {
@@ -36,7 +36,7 @@ function pairCost(f1, m1, f2, m2) {
 function shapeCost(pitches, fingers) {
   let c = 0;
   for (let i = 0; i < pitches.length; i++) {
-    if (fingers[i] === 1 && isBlackR(pitches[i])) c += 2;
+    if (fingers[i] === 1 && isBlackR(pitches[i])) c += pitches.length === 1 ? 3 : pitches.length === 2 ? 2 : 0.4;
     if (fingers[i] === 4) c += pitches.length === 3 && i === 2 ? 1.1 : 0.6;
     if (fingers[i] === 5 && pitches.length === 1) c += 0.4;
     for (let j = i + 1; j < pitches.length; j++) {
@@ -72,18 +72,18 @@ const SHAPES = [null, shapes(1), shapes(2), shapes(3), shapes(4), shapes(5)];
 /**
  * slices: [{ t, end, pitches:[ascending], fixed:[finger|0], hold:[bool] }] -> array of finger arrays
  */
-export function solve(slices, tempoSpt = 60 / 100 / 480) {
+export function solve(slices, tempoSpt = 60 / 100 / 480, prefer = null) {
   if (!slices.length) return [];
   let prev = null;
   const back = [];
   for (let i = 0; i < slices.length; i++) {
     const s = slices[i];
-    let options = SHAPES[s.pitches.length].map((f) => ({ f, own: shapeCost(s.pitches, f), pos: 0 }));
+    let options = SHAPES[s.pitches.length].map((f) => ({ f, own: shapeCost(s.pitches, f) + (prefer?.[i] && prefer[i].some((x, k) => x && x !== f[k]) ? 4 : 0), pos: 0 }));
     const fits = options.filter((o) => o.f.every((x, k) => !s.fixed[k] || s.fixed[k] === x));
     if (fits.length) options = fits;
     for (const o of options) {
       // Where the thumb would rest for this shape, in white keys.
-      o.pos = s.pitches.reduce((sum, p, k) => sum + whitePos(p) - (o.f[k] - 1), 0) / s.pitches.length;
+      o.pos = s.pitches.reduce((sum, p, k) => sum + whitePos(p) - (s.pitches.length > 2 ? 2 : o.f[k] - 1), 0) / s.pitches.length;
     }
     if (!prev) {
       options.forEach((o) => { o.cost = o.own + (s.pitches.length === 1 ? startBias(slices, i, o.f[0]) : 0); o.from = -1; });
@@ -132,9 +132,9 @@ function moveCost(p, q, s, o, ease) {
   for (let i = 0; i < s.pitches.length; i++) {
     const at = p.pitches.indexOf(s.pitches[i]);
     if (at < 0) same = false;
-    else if (q.f[at] !== o.f[i]) c += s.hold[i] ? 60 : 1.5; // a held key keeps its finger
+    else if (q.f[at] !== o.f[i]) c += s.hold[i] ? 60 : s.pitches.length > 2 && p.pitches.length > 2 ? 0.3 : 1.5; // a held key keeps its finger
   }
-  if (same) return c;
+  if (same && q.f.every((x, i) => x === o.f[i])) return c;
   // Outer notes decide how the hand travels.
   const single = p.pitches.length === 1 && s.pitches.length === 1;
   if (single) {
@@ -190,10 +190,25 @@ export function applyFingering(song) {
   const order = song.bars.map((_, i) => i);
   const c = compile(song, order);
   const at = (src) => song.bars[src[0]][src[1]][src[2]][src[3]].n[src[4]];
+  const sigs = song.bars.map((b) => barSignature(b));
   for (const n of c.notes) { const p = at(n.src); n.fix = p.fu ? p.f : 0; }
   for (const hand of ['R', 'L']) {
     const sl = slicesFor(c.notes, hand);
-    const res = solve(sl, c.bars.length ? c.bars[0].spt : undefined);
+    const spt = c.bars.length ? c.bars[0].spt : undefined;
+    let res = solve(sl, spt);
+    // Bars that come back get the fingers they had the first time, so they are learned once.
+    const first = new Map();
+    const seen = new Map();
+    const prefer = sl.map((s, i) => {
+      const n = s.notes.find((x, k) => !s.hold[k]);
+      const sig = sigs[n.bar];
+      if (!seen.has(sig)) seen.set(sig, n.bar);
+      const at0 = `${sig}@${s.t - c.bars[n.bar].t}`;
+      if (seen.get(sig) === n.bar) { first.set(at0, [s.pitches, res[i]]); return null; }
+      const f = first.get(at0);
+      return f && s.pitches.map((p) => { const k = f[0].indexOf(p); return k < 0 ? 0 : f[1][k]; });
+    });
+    if (prefer.some(Boolean)) res = solve(sl, spt, prefer);
     sl.forEach((s, i) => s.notes.forEach((n, k) => {
       const p = at(n.src);
       if (!s.hold[k] && !p.fu) p.f = res[i][k];

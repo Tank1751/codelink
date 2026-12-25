@@ -53,6 +53,19 @@ export function findIssues(song) {
 }
 const beats = (t) => +(t / PPQ).toFixed(2);
 
+/** A bracket may be named only on its first bar: a first ending runs on to its repeat sign. */
+export function fillEndings(bars) {
+  bars.forEach((b, i) => {
+    if (b.ending !== 1 || b.repeatEnd) return;
+    let j = i + 1;
+    while (j < bars.length && !bars[j].ending && !bars[j].repeatEnd && !bars[j].repeatStart) j++;
+    if (bars[j]?.repeatEnd && (!bars[j].ending || bars[j].ending === 1)) for (let k = i + 1; k <= j; k++) bars[k].ending = 1;
+  });
+}
+
+/** The number printed on the sheet: a short first bar is not counted, so it is 0. */
+export const barNo = (song, i) => i + (song.bars[0]?.pickup ? 0 : 1);
+
 /** Order in which bars are played, following repeat signs and 1st/2nd endings. */
 export function playOrder(song, repeats = true) {
   const bars = song.bars;
@@ -95,7 +108,7 @@ export function compile(song, order = playOrder(song, song.playRepeats !== false
   order.forEach((bi, k) => {
     const bar = song.bars[bi];
     const inf = info[bi];
-    bars.push({ ...inf, bi, k, t, bar });
+    bars.push({ ...inf, bi, no: barNo(song, bi), k, t, bar });
     for (const h of HANDS) {
       const ending = new Map();
       (bar[h] || []).forEach((v, vi) => {
@@ -104,9 +117,11 @@ export function compile(song, order = playOrder(song, song.playRepeats !== false
           const dur = evTicks(e);
           e.n.forEach((p, ni) => {
             const midi = midiOf(p);
-            const held = open[h].get(midi);
+            const from = ending.get(midi)?.t < at ? ending : open[h]; // tied from this bar or the one before
+            const held = from.get(midi);
             let note;
             if (held && held.t + held.dur === at) {
+              from.delete(midi);
               held.dur += dur;
               held.parts.push(`${k}.${h}.${vi}.${ei}.${ni}`);
               note = held;

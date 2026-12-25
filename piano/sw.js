@@ -1,6 +1,6 @@
 // Keeps the whole app on the phone so it opens offline.
-// Fresh files are fetched in the background; the next start uses them.
-const CACHE = 'kanade-v1';
+// Run "npm run stamp" after changing any file: phones fetch the new version only when this name changes.
+const CACHE = 'kanade-f72495091a';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'css/app.css', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'fonts/leland.woff2', 'fonts/figtree-latin-wght-normal.woff2', 'fonts/figtree-latin-ext-wght-normal.woff2',
   ...['add', 'analyze', 'app', 'demo', 'editor', 'engine', 'fingering', 'harmony', 'import', 'keys', 'layout', 'midi', 'model', 'omr', 'omr-glyphs', 'omr-rhythm', 'omr-worker', 'player', 'practice', 'score', 'songprint', 'sound', 'store', 'text', 'theory', 'ui'].map((n) => `js/${n}.js`),

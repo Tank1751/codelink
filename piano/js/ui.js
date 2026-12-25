@@ -12,7 +12,7 @@ const P = {
   file: '<path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5"/>',
   text: '<path d="M5 6h14M5 11h14M5 16h9"/>', share: '<path d="M12 15V4M8 7.5L12 4l4 3.5M6 12v6a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-6"/>',
   loop: '<path d="M17 3l3 3-3 3M4 11V9.5A3.5 3.5 0 0 1 7.500 6H20M7 21l-3-3 3-3M20 13v1.500a3.500 3.500 0 0 1-3.500 3.500H4"/>',
-  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.600 5.600l2.200 2.200M16.200 16.200l2.200 2.200M18.400 5.600l-2.200 2.200M7.800 16.200l-2.200 2.200"/>',
+  gear: '<path d="M10.2 5.6L10.4 2.9L13.6 2.9L13.8 5.6L15.3 6.3L17.3 4.5L19.5 6.7L17.7 8.7L18.4 10.2L21.1 10.4L21.1 13.6L18.4 13.8L17.7 15.3L19.5 17.3L17.3 19.5L15.3 17.7L13.8 18.4L13.6 21.1L10.4 21.1L10.2 18.4L8.7 17.7L6.7 19.5L4.5 17.3L6.3 15.3L5.6 13.8L2.9 13.6L2.9 10.4L5.6 10.2L6.3 8.7L4.5 6.7L6.7 4.5L8.7 6.3z"/><circle cx="12" cy="12" r="2.8"/>',
   undo: '<path d="M8 5L4 9l4 4M4 9h9.500a5.500 5.500 0 0 1 0 11H9"/>', right: '<path d="M9 5l7 7-7 7"/>', copy: '<rect x="8" y="8" width="12" height="12" rx="2.500"/><path d="M16 5.500A2.500 2.500 0 0 0 13.500 4h-7A2.500 2.500 0 0 0 4 6.500v7A2.500 2.500 0 0 0 5.500 16"/>',
   up: '<path d="M12 19V5M6 11l6-6 6 6"/>', down: '<path d="M12 5v14M6 13l6 6 6-6"/>', dots: '<circle cx="5" cy="12" r="1.700" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.700" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.700" fill="currentColor" stroke="none"/>',
 };
@@ -50,9 +50,10 @@ export const btn = (label, onclick, cls = '', ic = null) => {
 let toastT;
 export function toast(msg, ms = 2600) {
   const t = document.getElementById('toast');
+  clearTimeout(toastT);
+  if (!msg) { t.classList.remove('show'); return; }
   t.textContent = msg;
   t.classList.add('show');
-  clearTimeout(toastT);
   toastT = setTimeout(() => t.classList.remove('show'), ms);
 }
 

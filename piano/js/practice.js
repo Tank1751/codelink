@@ -14,7 +14,7 @@ export function stepsFor(chunk, prev) {
     const label = h === 'R' ? 'Right hand' : 'Left hand';
     for (const speed of [0.6, 0.8, 1]) if (speed >= slow) steps.push({ hands: h, speed, label });
   }
-  if (prev && !prev.empty) steps.push({ hands: 'RL', speed: 0.8, label: 'With the part before', link: true });
+  if (prev && !prev.empty) steps.push({ hands: 'RL', speed: 0.8, label: `Parts ${prev.n} and ${chunk.n}`, link: true });
   return steps;
 }
 

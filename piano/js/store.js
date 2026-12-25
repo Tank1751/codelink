@@ -51,14 +51,44 @@ export function logPractice(seconds) {
 }
 
 export async function exportBackup() {
-  return JSON.stringify({ kanade: 1, songs: await songs.all(), progress: state.progress, log: state.log });
+  const all = await songs.all();
+  const crops = {};
+  for (const s of all) { const c = await meta.get(`crops:${s.id}`); if (c) crops[s.id] = c; }
+  return JSON.stringify({ kanade: 1, songs: all, progress: state.progress, log: state.log, settings: state.settings, crops });
+}
+/** A song from a file may be damaged: keep it only if the app can work with it. */
+export function cleanSong(s) {
+  if (!s || typeof s.id !== 'string' || !Array.isArray(s.bars) || !s.bars.length) return null;
+  const okTime = (t) => Array.isArray(t) && t.length === 2 && t[0] > 0 && t[0] <= 32 && [1, 2, 4, 8, 16, 32].includes(t[1]);
+  const okEvent = (e) => e && [1, 2, 4, 8, 16, 32].includes(e.b) && Array.isArray(e.n) && e.n.every((p) => p && Number.isInteger(p.l) && p.l >= 0 && p.l < 7 && Number.isInteger(p.o) && Number.isInteger(p.a));
+  const okHand = (h) => Array.isArray(h) && h.every((v) => Array.isArray(v) && v.every(okEvent));
+  if (!s.bars.every((b) => b && okHand(b.R) && okHand(b.L) && (b.time == null || okTime(b.time)))) return null;
+  s.title = String(s.title ?? '') || 'Song';
+  s.composer = typeof s.composer === 'string' ? s.composer : '';
+  if (!okTime(s.time)) s.time = [4, 4];
+  if (!Number.isInteger(s.key) || Math.abs(s.key) > 7) s.key = 0;
+  if (!(s.tempo >= 20 && s.tempo <= 300)) s.tempo = 100;
+  for (const b of s.bars) for (const k of ['section', 'unsure']) if (b[k] != null) b[k] = String(b[k]);
+  return s;
 }
 export async function importBackup(data) {
   if (!data || data.kanade !== 1 || !Array.isArray(data.songs)) throw new Error('That file is not a Kanade backup.');
+  const mine = new Map((await songs.all()).map((s) => [s.id, s]));
   let n = 0;
-  for (const s of data.songs) if (s && s.id && Array.isArray(s.bars)) { await songs.put(s); n++; }
-  Object.assign(state.progress, data.progress || {});
+  for (const raw of data.songs) {
+    const s = cleanSong(raw);
+    if (!s) continue;
+    n++;
+    if ((mine.get(s.id)?.updated || 0) > (s.updated || 0)) continue; // the phone has a newer version
+    await songs.put(s);
+    const c = data.crops?.[s.id];
+    if (Array.isArray(c)) await meta.put(`crops:${s.id}`, c.map((x) => (typeof x === 'string' && x.startsWith('data:image/') ? x : null)));
+  }
+  for (const [id, p] of Object.entries(data.progress || {})) {
+    if (p && typeof p.chunks === 'object' && p.chunks && (p.last || 0) >= (state.progress[id]?.last || 0)) state.progress[id] = p;
+  }
+  for (const k of Object.keys(DEFAULTS)) if (typeof data.settings?.[k] === typeof DEFAULTS[k]) state.settings[k] = data.settings[k];
   for (const [k, v] of Object.entries(data.log || {})) state.log[k] = Math.max(state.log[k] || 0, +v || 0);
-  await Promise.all([saveProgress(), meta.put('log', state.log)]);
+  await Promise.all([saveProgress(), saveSettings(), meta.put('log', state.log)]);
   return n;
 }

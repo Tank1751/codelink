@@ -234,7 +234,6 @@ function findBarlines(bm, staves, xa) {
     if (staves.length === 1) {
       // On a single staff a stem can look like a bar line: a bar line stops exactly at the outer lines.
       if (bm.fill(x, y0 - 9, x + 1, y0 - 4) > 0.3 || bm.fill(x, y1 + 5, x + 1, y1 + 10) > 0.3) continue;
-      if (bm.fill(x - 14, y0 - 6, x - 3, y1 + 6) > 0.42 || bm.fill(x + 4, y0 - 6, x + 15, y1 + 6) > 0.42) continue;
     }
     cols.push(x);
   }
@@ -248,6 +247,11 @@ function findBarlines(bm, staves, xa) {
     l.thick = l.x1 - l.x0 + 1 >= D * 0.33;
     const g = groups[groups.length - 1];
     if (g && l.x0 - g.x1 < D * 1.1) { g.x1 = l.x1; g.lines.push(l); } else groups.push({ x0: l.x0, x1: l.x1, lines: [l] });
+  }
+  // Judged for the whole group, so that the thick line of a repeat sign does not rule itself out.
+  if (staves.length === 1) for (let i = groups.length - 1; i >= 0; i--) {
+    const g = groups[i];
+    if (bm.fill(g.x0 - 14, y0 - 6, g.x0 - 3, y1 + 6) > 0.42 || bm.fill(g.x1 + 4, y0 - 6, g.x1 + 15, y1 + 6) > 0.42) groups.splice(i, 1);
   }
   const dots = (x) => {
     let ok = 0;
@@ -380,7 +384,7 @@ function findHeads(L, B, y, x0, x1, bars, limit) {
   cand.sort((a, b) => b.v - a.v);
   const out = [];
   for (const c of cand) {
-    if (out.some((o) => Math.abs(o.cx - c.cx) < 0.85 * D && Math.abs(o.p - c.p) < 2)) continue;
+    if (out.some((o) => Math.abs(o.cx - c.cx) < (o.p === c.p && o.type !== 'whole' ? 1.05 : 0.85) * D && Math.abs(o.p - c.p) < 2)) continue;
     if (bars.some((b) => c.cx > b.x0 - 0.5 * D && c.cx < b.x1 + 0.5 * D)) continue;
     // Beams run on past both sides of where a head would end.
     const side = (dx) => L.fill(c.cx + dx - 2, c.cy - 5, c.cx + dx + 2, c.cy + 5);
@@ -484,7 +488,7 @@ function readStaff(B, L, pale, y, clef, bars, xStart, limit, stems) {
   for (let i = heads.length - 1; i >= 0; i--) {
     const h = heads[i];
     if (h.type !== 'whole') continue;
-    const crowded = mine.some((s) => Math.abs(s.x - h.cx) < 1.5 * D && h.cy > s.y0 - D && h.cy < s.y1 + D) || heads.some((o) => o !== h && o.type !== 'whole' && Math.abs(o.cx - h.cx) < 1.6 * D && Math.abs(o.p - h.p) < 8);
+    const crowded = mine.some((s) => Math.abs(s.x - h.cx) < 1.5 * D && h.cy > s.y0 - 0.8 * D && h.cy < s.y1 + 0.8 * D) || heads.some((o) => o !== h && o.type !== 'whole' && Math.abs(o.cx - h.cx) < 1.6 * D && Math.abs(o.p - h.p) < 4);
     if (h.v < 0.62 || crowded) heads.splice(i, 1);
   }
   const M = L.copy();
@@ -521,7 +525,10 @@ function readStaff(B, L, pale, y, clef, bars, xStart, limit, stems) {
   const levels = (s, side) => {
     // Count beam strokes next to the stem.
     const inward = s.up ? 1 : -1;
-    const len = Math.min(s.room - 0.55 * D, 2.6 * D);
+    // Stop before the neighbour's note head, which can reach over when notes stand close together.
+    const nb = side < 0 ? s.prev : s.next;
+    const free = nb ? Math.min(...nb.heads.map((h) => inward * (h.cy - s.tip))) - 0.65 * D : 99 * D;
+    const len = Math.min(s.room - 0.55 * D, 2.6 * D, Math.max(0.6 * D, free));
     let best = 0;
     const counts = [];
     for (const off of [0.32, 0.45]) {
@@ -560,7 +567,7 @@ function readStaff(B, L, pale, y, clef, bars, xStart, limit, stems) {
       const e = events.find((q) => q.whole && Math.abs(q.x - h.cx) < 0.6 * D);
       if (e) e.heads.push(h); else events.push({ x: h.cx, b: 1, heads: [h], whole: true, up: true });
     } else {
-      const e = events.find((q) => Math.abs(q.x - h.cx) < 0.5 * D && !q.whole && q.heads.some((z) => z.type === h.type && Math.abs(z.p - h.p) < 6));
+      const e = events.find((q) => Math.abs(q.x - h.cx) < 0.5 * D && !q.whole && q.heads.some((z) => z.type === h.type && Math.abs(z.p - h.p) < 6) && !(q.stem && (q.stem.up ? h.cy - q.stem.tip : q.stem.tip - h.cy) < 1.6 * D));
       if (e) e.heads.push(h); else if (h.v > 0.8) events.push({ x: h.cx, b: h.type === 'half' ? 2 : 4, heads: [h], up: true, unsure: true });
     }
   }
@@ -587,20 +594,6 @@ function readStaff(B, L, pale, y, clef, bars, xStart, limit, stems) {
     }
   }
   const comps = components(M, xStart, limit[0], B.w, limit[1]);
-  // Dots
-  for (const c of comps) {
-    if (c.w < 0.2 * D || c.w > 0.62 * D || c.h < 0.2 * D || c.h > 0.62 * D || c.n < c.w * c.h * 0.6) continue;
-    if (bars.some((b) => Math.abs(c.cx - b.x0) < 1.1 * D || Math.abs(c.cx - b.x1) < 1.1 * D) && Math.abs(Math.abs(c.cy - y - 2 * D) - H) < 4) continue;
-    let best = null;
-    for (const e of events) for (const h of e.heads) {
-      const dx = c.x0 - h.r;
-      const dy = Math.abs(c.cy - h.cy);
-      if (dx > -2 && dx < 1.5 * D && dy < 0.72 * D && (!best || dx + dy < best.v)) best = { e, v: dx + dy, dx };
-    }
-    if (best) { c.used = true; (best.e.dotAt ||= []).push(c.x0); }
-  }
-  for (const e of events) if (e.dotAt) { e.dotAt.sort((a, b) => a - b); e.dots = e.dotAt[e.dotAt.length - 1] - e.dotAt[0] > 0.45 * D ? 2 : 1; }
-
   // Accidentals
   const taken = [];
   const all = events.flatMap((e) => e.heads).sort((a, b) => a.cx - b.cx);
@@ -620,11 +613,40 @@ function readStaff(B, L, pale, y, clef, bars, xStart, limit, stems) {
   }
   for (const t of taken) for (const c of comps) if (c.cx > t.l - 2 && c.cx < t.r + 2 && c.cy > t.y - 1.9 * D && c.cy < t.y + 1.5 * D) c.used = true;
 
+  // Dots
+  for (const c of comps) {
+    if (c.used || c.w < 0.2 * D || c.w > 0.62 * D || c.h < 0.2 * D || c.h > 0.62 * D || c.n < c.w * c.h * 0.6) continue;
+    if (bars.some((b) => Math.abs(c.cx - b.x0) < 1.1 * D || Math.abs(c.cx - b.x1) < 1.1 * D) && Math.abs(Math.abs(c.cy - y - 2 * D) - H) < 4) continue;
+    // Right above or below another chord it is a staccato dot.
+    if (events.some((e) => Math.abs(c.cx - e.x) < 0.3 * D && e.heads.every((h) => Math.abs(h.cy - c.cy) > 0.8 * D))) continue;
+    let best = null;
+    for (const e of events) for (const h of e.heads) {
+      const dx = c.x0 - h.r;
+      const dy = Math.abs(c.cy - h.cy);
+      if (dx > -2 && dx < 1.5 * D && dy < 0.72 * D && (!best || dx + dy < best.v)) best = { e, v: dx + dy, dx };
+    }
+    if (best) { c.used = true; (best.e.dotAt ||= []).push(c); }
+  }
+  for (const e of events) if (e.dotAt) { e.dots = e.dotAt.some((a) => e.dotAt.some((b) => b.x0 - a.x0 > 0.45 * D && Math.abs(a.cy - b.cy) < 4)) ? 2 : 1; } // side by side, not a staccato dot below
+
+  // A thin stroke that crosses staff lines may have been cut into pieces there.
+  for (const top of comps.slice()) {
+    if (top.used || top.w < 0.5 * D || top.w > 1.3 * D || top.h > 1.2 * D) continue;
+    let a = top;
+    for (let b; (b = comps.find((q) => !q.used && q !== a && q.w < 0.9 * D && q.y0 > a.y1 && q.y0 - a.y1 < 9 && q.x0 > a.x0 - 4 && q.x1 < a.x1 + 4));) {
+      a = { x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: a.y0, y1: b.y1, n: a.n + b.n };
+      a.w = a.x1 - a.x0 + 1; a.h = a.y1 - a.y0 + 1; a.cx = (a.x0 + a.x1) / 2; a.cy = (a.y0 + a.y1) / 2;
+    }
+    if (a.h > 1.2 * D) comps.push(a);
+  }
+
   // Rests
   const rests = [];
   for (const c of comps) {
     if (c.used || c.cy < y - 1.6 * D || c.cy > y + 5.6 * D || c.x0 < xStart) continue;
-    if (c.w > 0.9 * D && c.w < 1.7 * D && c.h > 0.33 * D && c.h < 0.72 * D && c.n > c.w * c.h * 0.86) {
+    // The flat top of a short tie is no rest.
+    const tie = events.some((e) => e.heads.some((h) => h.cx < c.cx && c.cx - h.cx < 2.5 * D && Math.abs(h.cy - c.cy) < 1.5 * D && events.some((f) => f.heads.some((o) => o.p === h.p && o.cx > c.cx && o.cx - h.cx < 4 * D))));
+    if (!tie && c.w > 0.9 * D && c.w < 1.7 * D && c.h > 0.33 * D && c.h < 0.72 * D && c.n > c.w * c.h * 0.86) {
       const off = ((c.cy - y) / D % 1 + 1) % 1; // below a line: whole rest; on top of a line: half rest
       rests.push({ x: c.cx, b: off < 0.5 ? 1 : 2, heads: [], rest: true, y: c.cy });
       c.used = true;
@@ -668,9 +690,7 @@ function readStaff(B, L, pale, y, clef, bars, xStart, limit, stems) {
     if (v > 0.45) threes.push(c);
   }
 
-  // Ties: thin arcs joining two heads of equal pitch
-  const arcs = comps.filter((c) => !c.used && c.w > 0.55 * D && c.h < 1.6 * D && c.n < c.w * c.h * 0.75);
-  return { events: events.concat(rests).sort((a, b) => a.x - b.x), threes, arcs };
+  return { events: events.concat(rests).sort((a, b) => a.x - b.x), threes };
 }
 /** Loose marks above and below the staff, where triplet numbers live. */
 function tripletZone(pale, xStart, y, limit) {
@@ -680,16 +700,95 @@ function tripletZone(pale, xStart, y, limit) {
 }
 function grid(s) { const g = new Uint8Array(s.w * s.h); for (const [x, y] of s.on) g[y * s.w + x] = 1; return g; }
 
-function markTies(evs, arcs) {
-  const heads = evs.flatMap((e) => e.heads.map((h) => ({ h, e }))).sort((a, b) => a.h.cx - b.h.cx);
-  for (const a of heads) {
-    const b = heads.find((q) => q.h.cx > a.h.cx + 0.8 * D && q.h.p === a.h.p);
-    if (!b) continue;
-    // Nothing else of the same stem group between, and an arc that starts and ends at these heads.
-    for (const c of arcs) {
-      if (Math.abs(c.x0 - a.h.cx) < 1.05 * D && Math.abs(c.x1 - b.h.cx) < 1.05 * D && Math.min(Math.abs(c.y0 - a.h.cy), Math.abs(c.y1 - a.h.cy)) < 1.15 * D) { a.h.tie = true; break; }
+function markTies(evs, pale, y, lines) {
+  // Rows and columns covered by staff and bar lines say nothing about a curve.
+  const row = new Uint8Array(pale.h + 1);
+  for (let l = 0; l < 5; l++) for (let o = -3; o <= 3; o++) { const q = Math.round(y + l * D) + o; if (q >= 0 && q <= pale.h) row[q] = 1; }
+  const near = (x) => lines.some((g) => x > g.x0 - 4 && x < g.x1 + 4);
+  const notes = evs.filter((e) => e.heads.length);
+  notes.forEach((a, i) => {
+    for (let j = i + 1; j < notes.length; j++) {
+      const b = notes[j];
+      const both = a.heads.map((h) => [h, b.heads.find((q) => q.p === h.p)]).filter((q) => q[1] && q[1].cx > q[0].cx + 0.8 * D).sort((p, q) => p[0].p - q[0].p);
+      if (both.length) {
+        // In a chord the outer notes decide for all of them.
+        if (curve(...both[0]) && curve(...both[both.length - 1])) both.forEach(([h]) => { h.tie = true; });
+        break;
+      }
+      // Another note of the same line in between: no tie can reach across it.
+      if (b.x > a.x + 0.6 * D && (b.up === a.up || a.whole || b.whole)) break;
+    }
+  });
+  /** Is there a thin arc from a to b, just above or just below the two heads? */
+  function curve(a, b) {
+    for (const [xa, xb] of [[a.cx + 0.45 * D, b.cx - 0.45 * D], [a.r + 0.15 * D, b.x - 0.15 * D]]) {
+      const w = xb - xa;
+      if (w < 0.5 * D) continue;
+      const n = Math.max(8, Math.min(40, Math.round(w / 3)));
+      for (const dir of [-1, 1]) for (let ya = 0; ya <= 1.05 * D; ya += 2.5) for (let bow = 3; bow <= 2 * D; bow += 2.5) {
+        if (bow > w * 0.45) break;
+        let seen = 0; let on = 0; let thick = 0; let miss = 0;
+        for (let i = 0; i <= n; i++) {
+          const u = 0.08 + (0.84 * i) / n;
+          const x = Math.round(xa + w * u);
+          const yy = Math.round((a.cy + b.cy) / 2 + dir * (ya + bow * 4 * u * (1 - u)));
+          if (near(x) || row[Math.max(0, yy)]) continue;
+          seen++;
+          if (pale.at(x, yy) || pale.at(x, yy - 1) || pale.at(x, yy + 1)) on++; else if (++miss > 3 + n * 0.1) break;
+          for (const o of [-8, 8]) if (!row[Math.max(0, yy + o)] && pale.at(x, yy + o)) thick++;
+        }
+        if (seen >= n * 0.4 && seen >= 5 && on >= seen * 0.92 && thick <= seen * 0.35) return true;
+      }
+    }
+    return false;
+  }
+}
+
+/** A clef change is printed at about four fifths of the size. Returns the first one from x0 on. */
+function findSmall(bm, name, x0, x1, y) {
+  let best = { v: -1 };
+  for (const s of shapes[name]) {
+    const t = (s.small ||= shrink(s, 0.8));
+    for (let ox = Math.round(x0); ox <= x1 && !(best.v >= 0.6 && ox + t.ox > best.r); ox += 2) for (const oy of [-3, 0, 3]) {
+      if (fit(bm, t, ox + t.ox, Math.round(y) + oy + t.oy, true) < 0.35) continue;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+        const v = fit(bm, t, ox + dx + t.ox, Math.round(y) + oy + dy + t.oy);
+        if (v > best.v) best = { v, l: ox + dx + t.ox, r: ox + dx + t.ox + t.w };
+      }
     }
   }
+  return best;
+}
+function shrink(s, k) {
+  const g = grid(s); const w = Math.round(s.w * k); const h = Math.round(s.h * k);
+  const on = []; const off = [];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) (g[Math.min(s.h - 1, Math.round(y / k)) * s.w + Math.min(s.w - 1, Math.round(x / k))] ? on : off).push([x, y]);
+  const thin = (l) => l.filter((_, i) => i % 7 === 3);
+  return { w, h, ox: Math.round(s.ox * k), oy: Math.round(s.oy * k), on, off, on1: thin(on), off1: thin(off) };
+}
+/** Naturals that cancel the old key and the signs of the new one, right behind a bar line. */
+function readChange(bm, y, clef, x, old) {
+  const at = (old > 0 ? SHARP_AT : FLAT_AT)[clef].slice(0, Math.abs(old));
+  let signs = 0; let kept = 0; let cx = x;
+  for (const p of at) {
+    const m = find(bm, 'nat', cx, cx + (signs ? 0.9 : 1.6) * D, y + p * H, 2);
+    if (m.v >= 0.55) { signs++; cx = m.r - 2; } else if (signs) break; else kept++;
+  }
+  const k = readKey(bm, y, clef, cx);
+  if (!signs && !k.n) return { signs: 0, key: old, x };
+  return { signs: signs + Math.abs(k.n), key: k.n || Math.sign(old) * kept, x: k.x };
+}
+
+/** Brackets of first and second endings: a long line above the staff, with a hook down at its start. */
+function findBrackets(bm, y) {
+  const out = [];
+  for (let yy = 2; yy < y - 1.2 * D; yy++) for (let x = 0, run = 0; x <= bm.w; x++) {
+    if (x < bm.w && (bm.at(x, yy) || bm.at(x, yy + 1))) { run++; continue; }
+    const x0 = x - run;
+    if (run > 5 * D && !out.some((q) => Math.abs(q.y - yy) < 8 && q.x0 < x && q.x1 > x0)) out.push({ x0, x1: x, y: yy, hook: [0, 1, 2, 3].some((o) => bm.fill(x0 + o, yy + 2, x0 + o + 1, yy + 1.2 * D) > 0.9) });
+    run = 0;
+  }
+  return out;
 }
 
 // ------------------------------------------------------------- A whole page
@@ -767,27 +866,65 @@ export function readGray(gray, w, h, ctx = {}, onSystem = () => {}) {
       const lim = [k ? cut.staves[k - 1].y + 4.6 * D : 0, k + 1 < cut.staves.length ? cut.staves[k + 1].y - 0.6 * D : B.h];
       return readStaff(B, L, cut.pale, s.y, clefs[k], allLines, content + 2, lim, stems.filter((q) => q.y1 > lim[0] && q.y0 < lim[1]));
     });
+    // A repeat sign right behind the clef or the metre opens the first bar; it does not end one.
+    let opening = groups[0] && groups[0].x0 < content ? groups[0] : null;
+    if (inner[0]?.repeatStart && !inner[0].repeatEnd && !read.some((r) => r.events.some((e) => e.x < inner[0].x0))) { opening = inner.shift(); content = opening.x1; }
+    // A new clef in the middle of a line is printed smaller.
+    const turns = cut.staves.map((s, k) => {
+      const list = [];
+      let now = clefs[k]; let from = content + D;
+      for (let guard = 0; guard < 8; guard++) {
+        const m = findSmall(L, now === 'G' ? 'fclef' : 'gclef', from, B.w - 2 * D, s.y + (now === 'G' ? D : 3 * D));
+        if (m.v < 0.6) break;
+        now = now === 'G' ? 'F' : 'G';
+        list.push({ l: m.l, r: m.r, clef: now });
+        from = m.r;
+      }
+      read[k].events = read[k].events.filter((e) => !list.some((c) => e.x > c.l - 3 && e.x < c.r + 3));
+      return list;
+    });
+    const clefAt = (k, x) => turns[k].reduce((c, t) => (t.r < x ? t.clef : c), clefs[k]);
+    const brackets = findBrackets(cut.pale, cut.staves[0].y);
     const edges = [content, ...inner.map((g) => g.x)];
     if (B.w - 4 - edges[edges.length - 1] > 3 * D && read.some((r) => r.events.some((e) => e.x > edges[edges.length - 1] + D))) edges.push(B.w);
     for (let i = 0; i + 1 < edges.length; i++) {
       const [a, z] = [edges[i], edges[i + 1]];
-      const lineL = i ? inner[i - 1] : (groups[0] && groups[0].x0 < content ? groups[0] : null);
+      const lineL = i ? inner[i - 1] : opening;
       const lineR = inner[i];
       const hands = sys.length > 1 ? ['R', 'L'] : [clefs[0] === 'F' ? 'L' : 'R'];
       const bar = { R: [], L: [] };
       if (i === 0 && bars.length + (ctx.started ? 1 : 0) > 0) { if (keyChanged) bar.key = ctx.key; if (timeChanged) bar.time = ctx.time; }
+      let from = a;
+      if (i) {
+        // A new key or metre right behind a bar line, the same on every staff.
+        const x = inner[i - 1].x1 + 2;
+        const news = cut.staves.map((s, k) => readChange(L, s.y, clefAt(k, x), x, ctx.key));
+        const n = news[0];
+        if (n.signs && news.every((q) => q.signs === n.signs && q.key === n.key) && (n.signs > 1 || inner[i - 1].double)) { bar.key = ctx.key = n.key; from = Math.max(...news.map((q) => q.x)); }
+        const times = cut.staves.map((s) => readTime(L, s.y, Math.max(from, x), 1.5));
+        if (times.every((t) => t && t.time.join() === times[0].time.join())) { if (times[0].time.join() !== (ctx.time || [4, 4]).join()) bar.time = times[0].time; ctx.time = times[0].time; from = Math.max(...times.map((t) => t.x)); }
+      }
       const staffEvents = read.map((r) => ({
-        ev: r.events.filter((e) => e.x > a && e.x < z), threes: r.threes.filter((c) => c.cx > a && c.cx < z), arcs: r.arcs, all: r.events,
+        ev: r.events.filter((e) => e.x > from && e.x < z), threes: r.threes.filter((c) => c.cx > a && c.cx < z),
       }));
-      if (!i) read.forEach((r) => markTies(r.events, r.arcs));
-      const res = solveBar(staffEvents.map((s) => s.ev), staffEvents.map((s) => s.threes), ctx.time || [4, 4], a, z, D);
+      if (!i) read.forEach((r, k) => markTies(r.events, cut.pale, cut.staves[k].y, allLines));
+      let res = solveBar(staffEvents.map((s) => s.ev), staffEvents.map((s) => s.threes), ctx.time || [4, 4], a, z, D);
+      let short = false;
+      if (!bars.length && !ctx.bars && (!res.ok || res.gap)) {
+        // The song may start with a bar that is only a few beats long.
+        const [n, u] = ctx.time || [4, 4];
+        for (let len = 1; len < n; len++) {
+          const r = solveBar(staffEvents.map((s) => s.ev), staffEvents.map((s) => s.threes), [len, u], a, z, D);
+          if (r.ok && !r.gap && r.voices.some((v) => v.length)) { res = r; short = true; break; }
+        }
+      }
       hands.forEach((h, k) => {
-        const clef = clefs[k];
+        const clef = clefAt(k, staffEvents[k].ev[0]?.x ?? a);
         if (clef !== (h === 'R' ? 'G' : 'F')) bar[`clef${h}`] = clef;
         const acc = new Map();
         const pitched = new Map();
         for (const e of staffEvents[k].ev) for (const hd of e.heads) {
-          const step = TOP[clef] - hd.p;
+          const step = TOP[clefAt(k, e.x)] - hd.p;
           const p0 = pitchFromStep(step);
           let al = keyAcc(ctx.key, p0.l);
           if (acc.has(step)) al = acc.get(step);
@@ -802,8 +939,16 @@ export function readGray(gray, w, h, ctx = {}, onSystem = () => {}) {
           bar[h].push(v.map((q) => ({ b: q.b, dots: q.dots || 0, tup: q.tup || null, ...(q.e?.arp ? { arp: true } : {}), n: q.e ? (pitched.get(q.e) || []).filter((p, pi, arr) => arr.findIndex((z2) => z2.l === p.l && z2.o === p.o) === pi).sort((s, t) => s.o * 7 + s.l - t.o * 7 - t.l) : [], ...(q.hid ? { hid: true } : {}) })));
         }
       });
+      if (short) bar.pickup = true;
       if (!res.ok || res.gap) bar.unsure = 'The rhythm of this bar was hard to read';
       else if (staffEvents.some((s) => s.ev.some((e) => e.unsure))) bar.unsure = 'A note in this bar was hard to read';
+      for (const q of brackets) {
+        if (Math.min(q.x1, z) - Math.max(q.x0, a) < 0.6 * (z - a)) continue;
+        const before = bars[bars.length - 1];
+        if (i === 0 && !q.hook) q.n = before?.ending; // goes on from the line above
+        else q.n ||= before?.repeatEnd ? 2 : 1;
+        if (q.n) bar.ending = q.n;
+      }
       if (lineR?.repeatEnd) bar.repeatEnd = true;
       if (lineL?.repeatStart) bar.repeatStart = true;
       if (lineR?.double) bar.double = true;
@@ -838,12 +983,19 @@ export async function readPages(files, progress = () => {}) {
   let ctx = {};
   const bars = [];
   const crops = [];
+  const failed = [];
   let bg = worker();
   try {
     for (let i = 0; i < files.length; i++) {
       progress((i + 0.15) / files.length, files.length > 1 ? `Reading page ${i + 1} of ${files.length}` : 'Reading the page');
-      const img = await createImageBitmap(files[i]).catch(() => { throw new Error('This picture could not be opened. Try taking the screenshot again.'); });
-      const s = Math.min(1, 3200 / Math.max(img.width, img.height));
+      const img = await createImageBitmap(files[i]).catch(() => null);
+      if (!img) {
+        if (files.length === 1) throw new Error('This picture could not be opened. Try taking the screenshot again.');
+        failed.push(i + 1);
+        continue;
+      }
+      // Limit by width and area: a long scrolled screenshot must not shrink until its staves are unreadable.
+      const s = Math.min(1, 2400 / img.width, Math.sqrt(14e6 / (img.width * img.height)));
       const w = Math.round(img.width * s); const h = Math.round(img.height * s);
       const cv = document.createElement('canvas');
       cv.width = w; cv.height = h;
@@ -859,7 +1011,8 @@ export async function readPages(files, progress = () => {}) {
       let r = null;
       if (bg) try { r = await bg.read(gray, w, h, ctx); ctx = r.ctx; } catch (e) { if (e.message !== 'worker') throw e; bg.end(); bg = null; }
       if (!r) { await new Promise((ok) => setTimeout(ok, 30)); r = readGray(gray, w, h, ctx); }
-      progress((i + 0.9) / files.length, `Found ${bars.length + r.bars.length} bars`);
+      progress((i + 0.9) / files.length, `Found ${bars.length + r.bars.length} bar${bars.length + r.bars.length === 1 ? '' : 's'}`);
+      if (!r.bars.length) failed.push(i + 1);
       bars.push(...r.bars);
       for (const b of r.boxes) {
         const o = document.createElement('canvas');
@@ -873,5 +1026,5 @@ export async function readPages(files, progress = () => {}) {
       }
     }
   } finally { bg?.end(); }
-  return { bars, crops, key: ctx.firstKey ?? 0, time: ctx.firstTime || [4, 4], tempo: 100, timeFound: !!ctx.timeFound };
+  return { bars, crops, failed, key: ctx.firstKey ?? 0, time: ctx.firstTime || [4, 4], tempo: 100, timeFound: !!ctx.timeFound };
 }

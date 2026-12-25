@@ -1,5 +1,5 @@
 // Finds the hard spots in a song and cuts it into short practice chunks.
-import { compile, barSignature, barInfo, evTicks } from './model.js';
+import { compile, barSignature, barInfo, barNo, evTicks } from './model.js';
 import { PPQ } from './theory.js';
 import { slicesFor } from './fingering.js';
 
@@ -100,10 +100,15 @@ export function makeChunks(song) {
   // How natural is it to start a chunk at bar i? Phrases usually run in 2s and 4s from a section start.
   let sectionAt = 0;
   const cut = song.bars.map((b, i) => {
-    if (i === 0) return 1;
+    if (i === 0) { if (b.pickup) sectionAt = 1; return 1; }
+    if (i === 1 && song.bars[0].pickup) return 0; // the upbeat belongs to the first phrase
     const p = song.bars[i - 1];
     let v = 0;
-    if (b.section || p.double || p.repeatEnd || b.repeatStart || b.time || b.key != null) { v += 1; sectionAt = i; }
+    if (b.section || p.double || p.repeatEnd || b.repeatStart || b.time || b.key != null) { v += 1; sectionAt = i; } else {
+      // Three or more bars heard before, starting here: the tune comes round again.
+      const f = firstSeen.get(sig[i]);
+      if (f !== i && i + 2 < n && sig[f + 1] === sig[i + 1] && sig[f + 2] === sig[i + 2] && (f === 0 || sig[f - 1] !== sig[i - 1])) { v += 1; sectionAt = i; }
+    }
     const at = (i - sectionAt) % 4;
     if (sectionAt !== i) v += at === 0 ? 0.5 : at === 2 ? 0.3 : 0;
     if (endsCalmly(p, info[i - 1])) v += 0.35;
@@ -115,14 +120,19 @@ export function makeChunks(song) {
     return v;
   });
 
+  // A last bar that only holds notes on is no part of its own.
+  const fresh = new Set(compile(song, song.bars.map((_, i) => i)).notes.map((x) => x.bar));
+  const tail = n > 1 && !fresh.has(n - 1);
   const cost = (i, j) => { // bars i..j-1
-    const len = j - i;
+    const len = j - i - (i === 0 && j > 1 && song.bars[0].pickup ? 1 : 0) - (tail && j === n && j - i > 1 ? 1 : 0);
     if (len > 4) return Infinity;
     let sum = 0;
     let max = 0;
     for (let k = i; k < j; k++) { sum += diff[k].score; max = Math.max(max, diff[k].score); }
     const ideal = max > 0.62 ? 2 : max > 0.42 ? 3 : 4;
     let c = Math.abs(len - ideal) * 0.55 + (len === 1 ? 0.7 : 0);
+    if (len === 3) c += 0.45; // phrases come in twos and fours
+    else if (ideal === 3) c -= 0.25;
     c += Math.max(0, sum - 1.9) * 1.2;
     for (let k = i + 1; k < j; k++) c += cut[k] >= 1 ? 1.6 : cut[k] * 0.5; // running through a natural break
     c -= Math.min(1, cut[i]) * 0.7;
@@ -132,7 +142,7 @@ export function makeChunks(song) {
   const from = new Array(n + 1).fill(0);
   best[0] = 0;
   for (let j = 1; j <= n; j++) {
-    for (let i = Math.max(0, j - 4); i < j; i++) {
+    for (let i = Math.max(0, j - 6); i < j; i++) {
       const c = best[i] + cost(i, j);
       if (c < best[j]) { best[j] = c; from[j] = i; }
     }
@@ -140,6 +150,10 @@ export function makeChunks(song) {
   const cuts = [];
   for (let j = n; j > 0; j = from[j]) cuts.unshift([from[j], j]);
 
+  // What is true of the whole song says nothing about one part of it.
+  const often = new Map();
+  for (const x of diff) for (const r of x.reasons) often.set(r, (often.get(r) || 0) + 1);
+  const common = [...often].filter(([r, k]) => /black keys/.test(r) && k > n * 0.3).map(([r]) => r);
   const seen = new Map();
   const chunks = cuts.map(([a, b]) => {
     const bars = diff.slice(a, b);
@@ -147,6 +161,7 @@ export function makeChunks(song) {
     const mean = bars.reduce((s, x) => s + x.score, 0) / bars.length;
     const count = new Map();
     for (const x of bars) x.reasons.forEach((r, k) => count.set(r, (count.get(r) || 0) + 1 / (k + 1)));
+    for (const r of common) if (count.size > 1 || /black keys/.test(r)) count.delete(r);
     const reasons = [...count].sort((x, y) => y[1] - x[1]).slice(0, 2).map((x) => x[0]);
     const key = sig.slice(a, b).join('#');
     const has = (h) => song.bars.slice(a, b).some((bar) => (bar[h] || []).some((v) => v.some((e) => e.n.length)));
@@ -159,6 +174,8 @@ export function makeChunks(song) {
   });
   chunks.forEach((ch, i) => {
     ch.n = i + 1;
+    ch.a = Math.max(1, barNo(song, ch.from));
+    ch.b = Math.max(1, barNo(song, ch.to));
     const key = sig.slice(ch.from, ch.to + 1).join('#');
     if (seen.has(key)) ch.sameAs = seen.get(key);
     else seen.set(key, ch.n);
@@ -167,7 +184,7 @@ export function makeChunks(song) {
   // Easy / medium / hard compares the chunks of this song with each other, within sane limits.
   const ranked = chunks.filter((c) => !c.sameAs && !c.empty).map((c) => c.score).sort((a, b) => a - b);
   const q = (f) => ranked[Math.min(ranked.length - 1, Math.floor(ranked.length * f))] ?? 1;
-  const mid = Math.max(0.22, Math.min(0.55, q(0.34)));
+  const mid = Math.max(0.22, Math.min(0.42, q(0.34)));
   const top = Math.max(0.42, Math.min(0.8, q(0.7)));
   for (const c of chunks) c.level = c.score >= top ? 3 : c.score >= mid ? 2 : 1;
   return { chunks, bars: diff };

@@ -16,6 +16,7 @@ export function findChords(comp) {
   for (const b of comp.bars) {
     const beat = beatTicks(b.time);
     const beats = Math.max(1, Math.round(b.len / beat));
+    const scale = new Set([0, 2, 4, 5, 7, 9, 11].map((x) => (x + b.key * 7 + 84) % 12));
     const parts = beats >= 4 && beats % 2 === 0 ? 2 : 1;
     const len = b.len / parts;
     for (let p = 0; p < parts; p++) {
@@ -37,14 +38,14 @@ export function findChords(comp) {
         const set = new Set(ty.iv.map((i) => (r + i) % 12));
         let inside = 0;
         let missing = 0;
-        for (const pc of set) { inside += w[pc]; if (!w[pc]) missing++; }
-        let s = (inside - (total - inside) * 0.7) / total - ty.p - missing * 0.13;
+        let odd = 0; // notes nobody wrote that do not belong to the key either
+        for (const pc of set) { inside += w[pc]; if (!w[pc]) { missing++; if (!scale.has(pc)) odd++; } }
+        let s = (inside - (total - inside) * 0.7) / total - ty.p - missing * 0.13 - odd * 0.2;
         if (low != null && low % 12 === r) s += 0.17;
         if (prev && prev.root === r && prev.type === ty) s += 0.1;
         if (!best || s > best.s) best = { s, root: r, type: ty };
       }
-      const set = best.type.iv.map((i) => (best.root + i) % 12);
-      prev = { root: best.root, type: best.type, bass: low != null && low < 60 && set.includes(low % 12) ? low % 12 : best.root };
+      prev = { root: best.root, type: best.type, bass: low != null && low < 60 ? low % 12 : best.root };
       out.push({ t: t0, len, ...prev });
     }
   }
@@ -82,9 +83,11 @@ export function backing(comp, style = 'band') {
     const beat = beatTicks(b.time);
     const n = Math.round(b.len / beat);
     const sub = isCompound(b.time) ? 3 : 2;
-    for (let i = 0; i < n; i++) {
-      const t = b.t + i * beat;
-      const four = n % 2 === 0;
+    const per = Math.max(n, Math.round(b.full / beat));
+    const late = b.bar.pickup ? per - n : 0; // an upbeat is the end of a bar, not its start
+    const four = per % 2 === 0;
+    for (let i = late; i < n + late; i++) {
+      const t = b.t + (i - late) * beat;
       if (i === 0 || (four && i % 4 === 2)) ev.push({ s: sec(t), k: 'kick', v: i === 0 ? 1 : 0.8 });
       if (four ? i % 2 === 1 : i > 0) ev.push({ s: sec(t), k: 'snare', v: four ? 0.8 : 0.45 });
       for (let j = 0; j < sub; j++) ev.push({ s: sec(t + (j * beat) / sub), k: 'hat', v: j === 0 ? 0.7 : 0.4 });

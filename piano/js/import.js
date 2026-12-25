@@ -49,6 +49,7 @@ const TYPES = { whole: 1, half: 2, quarter: 4, eighth: 8, '16th': 16, '32nd': 32
 
 export function importMusicXML(xml, name = 'New song', Parser = globalThis.DOMParser) {
   const doc = new Parser().parseFromString(xml, 'text/xml');
+  if (doc.getElementsByTagName('parsererror').length) throw new Error('This MusicXML file is damaged. Try downloading it again.');
   const $ = (el, tag) => el.getElementsByTagName(tag)[0];
   const txt = (el, tag) => { const x = el && $(el, tag); return x ? x.textContent.trim() : ''; };
   const kids = (el) => Array.from(el.childNodes).filter((n) => n.nodeType === 1);
@@ -107,6 +108,7 @@ export function importMusicXML(xml, name = 'New song', Parser = globalThis.DOMPa
             if (r) bar[r.getAttribute('direction') === 'forward' ? 'repeatStart' : 'repeatEnd'] = true;
             const e = $(el, 'ending');
             if (e && e.getAttribute('type') === 'start') bar.ending = parseInt(e.getAttribute('number'), 10) || 1;
+            else if (e) bar.endingStop = true;
             if (/light-light/.test(txt(el, 'bar-style'))) bar.double = true;
             break;
           }
@@ -172,6 +174,9 @@ export function importMusicXML(xml, name = 'New song', Parser = globalThis.DOMPa
     });
   });
   for (const b of song.bars) for (const h of ['R', 'L']) if (!b[h].length) b[h] = [];
+  // An ending bracket runs from where it opens to where it closes.
+  song.bars.forEach((b, i) => { const p = song.bars[i - 1]; if (p?.ending && !p.endingStop && !b.ending) b.ending = p.ending; });
+  song.bars.forEach((b) => { delete b.endingStop; });
   return { song };
 }
 function gap(voice, ticks, hid = true) {
@@ -191,14 +196,14 @@ export function importMidi(b, name = 'New song') {
   const division = u16();
   if (division & 0x8000) throw new Error('This MIDI file uses a timing format that is not supported.');
   const tracks = [];
-  let tempo = 0; let time = null; let key = null;
+  let tempo = 0; let key = null; const metres = [];
   for (let t = 0; t < nTracks && p < b.length - 8; t++) {
     const id = String.fromCharCode(b[p], b[p + 1], b[p + 2], b[p + 3]); p += 4;
     const end = u32() + p;
     if (id !== 'MTrk') { p = end; t--; continue; }
     let tick = 0; let status = 0;
     const on = new Map();
-    const notes = [];
+    const byChannel = new Map();
     let trackName = '';
     const vlq = () => { let v = 0; let c; do { c = b[p++]; v = v << 7 | c & 127; } while (c & 128); return v; };
     while (p < end) {
@@ -208,24 +213,38 @@ export function importMidi(b, name = 'New song') {
       if (status === 0xff) {
         const type = b[p++]; const len = vlq();
         if (type === 0x51 && !tempo) tempo = Math.round(60000000 / (b[p] << 16 | b[p + 1] << 8 | b[p + 2]));
-        if (type === 0x58 && !time) time = [b[p], 2 ** b[p + 1]];
+        if (type === 0x58) metres.push({ t: tick, time: [b[p], 2 ** b[p + 1]] });
         if (type === 0x59 && key == null) key = b[p] << 24 >> 24;
         if (type === 0x03) trackName = new TextDecoder().decode(b.subarray(p, p + len));
         p += len;
       } else if (status === 0xf0 || status === 0xf7) p += vlq();
       else if (hi === 0x90 || hi === 0x80) {
-        const m = b[p++]; const v = b[p++];
+        const m = b[p++] | (status & 15) << 8; const v = b[p++];
         if ((status & 15) === 9) continue; // drums
         if (hi === 0x90 && v) { if (!on.has(m)) on.set(m, tick); }
-        else if (on.has(m)) { notes.push({ s: on.get(m), e: tick, m }); on.delete(m); }
+        else if (on.has(m)) { const c = m >> 8; (byChannel.get(c) || byChannel.set(c, []).get(c)).push({ s: on.get(m), e: tick, m: m & 127 }); on.delete(m); }
       } else p += hi === 0xc0 || hi === 0xd0 ? 1 : 2;
     }
     p = end;
-    if (notes.length) tracks.push({ notes, name: trackName });
+    for (const [channel, notes] of byChannel) tracks.push({ notes, channel, name: trackName });
+  }
+  // MuseScore plays the chord symbols on a channel of their own, inside the right hand's track.
+  if (tracks.length > 2) {
+    const most = tracks.map((t) => t.channel).sort((x, y) => tracks.filter((t) => t.channel === y).length - tracks.filter((t) => t.channel === x).length)[0];
+    const same = tracks.filter((t) => t.channel === most);
+    if (same.length === 2) tracks.splice(0, tracks.length, ...same);
   }
   if (!tracks.length) throw new Error('No notes found in this MIDI file.');
   const scale = PPQ / division;
-  time ||= [4, 4];
+  // A short first metre that is replaced after one bar is an upbeat.
+  metres.sort((x, y) => x.t - y.t);
+  let time = metres[0]?.time || [4, 4];
+  const second = metres[1];
+  if (second && timeTicks(second.time) > timeTicks(time) && Math.abs(second.t * scale - timeTicks(time)) < 2) {
+    const shift = (timeTicks(second.time) - timeTicks(time)) / scale;
+    for (const t of tracks) for (const n of t.notes) { n.s += shift; n.e += shift; }
+    time = second.time;
+  }
   const full = timeTicks(time);
   // Snap to the finer of a 16th or triplet-8th grid.
   const snap = (x) => { const a = Math.round(x / 120) * 120; const c = Math.round(x / 160) * 160; return Math.abs(c - x) < Math.abs(a - x) * 0.55 ? c : a; };
@@ -246,7 +265,7 @@ export function importMidi(b, name = 'New song') {
       g.m.add(n.m); g.e = Math.max(g.e, e);
     }
     const list = [...at.values()].sort((a, c) => a.s - c.s);
-    list.forEach((g, i) => { if (list[i + 1]) { g.e = Math.min(g.e, list[i + 1].s); if (list[i + 1].s - g.e <= 120) g.e = list[i + 1].s; } });
+    list.forEach((g, i) => { if (list[i + 1]) { g.e = Math.min(g.e, list[i + 1].s); const r = list[i + 1].s - g.e; if (r <= 120 || (r % 60 && r % 160)) g.e = list[i + 1].s; } });
     for (let i = 0; i < count; i++) {
       const t0 = i * full; const t1 = t0 + full;
       const v = []; let pos = t0;

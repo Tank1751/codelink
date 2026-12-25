@@ -97,6 +97,7 @@ export class ScoreView {
     for (const off of [0, lay.topL]) for (let i = 0; i < 5; i++) ctx.fillRect(0, crisp(Y(off + i) - lw / 2), Math.min(this.w, Math.max(0, endX)), Math.max(lw, 1 / dpr));
 
     const first = Math.max(0, search(bars, (b) => X(b.x0) < left - 40) - 1);
+    this.playhead(T, Y, sp, lay); // behind the notes, so it never runs through a finger number
     const inRange = (t) => !this.range || (t >= this.range[0] && t < this.range[1]);
 
     // Practice range: everything outside is veiled.
@@ -126,10 +127,14 @@ export class ScoreView {
       ctx.font = `600 ${Math.max(10, 1.15 * sp)}px ${UI}`;
       ctx.textAlign = 'left';
       const labelY = Math.max(11, Y(lay.minY - 0.35));
-      ctx.fillText(String(cb.bi + 1), bx, labelY);
-      let lx = bx + ctx.measureText(String(cb.bi + 1)).width + 8;
+      const no = cb.no ? String(cb.no) : '';
+      ctx.fillText(no, bx, labelY);
+      let lx = bx + ctx.measureText(no).width + 8;
       const extra = [];
       if (cur.time && bi) extra.push(cur.time.join('/'));
+      const pb = bi && this.comp.bars[bi - 1];
+      if (pb && pb.key !== cb.key) extra.push(cb.key ? `now ${Math.abs(cb.key)} ${cb.key > 0 ? '♯' : '♭'}` : 'now no ♯ or ♭');
+      if (pb) for (const [k, hand] of [['clefR', 'right'], ['clefL', 'left']]) if (pb[k] !== cb[k]) extra.push(`${hand} hand: ${cb[k] === 'F' ? 'bass' : 'treble'} clef`);
       if (cur.tempo && bi && this.comp.bars[bi - 1].tempo !== cb.tempo) extra.push(`${cb.tempo} bpm`);
       if (cur.ending) extra.push(`${cur.ending}.`);
       if (cur.section) extra.unshift(cur.section);
@@ -151,7 +156,6 @@ export class ScoreView {
       }
     }
     this.pinned(tick, { Y, sp, music, T, crisp, lw });
-    this.playhead(T, Y, sp, lay);
   }
 
   barline(x, top, bot, sp, prev, cur, lay, Y) {
@@ -224,10 +228,10 @@ export class ScoreView {
       }
       case 'tie': {
         const x0 = X(i.x0); const x1 = X(i.x1); const y = Y(i.y);
-        const bow = i.dir * Math.min(1.5, 0.55 + (i.x1 - i.x0) * 0.06) * sp;
+        const bow = i.dir * Math.min(1.8, 1.05 + (i.x1 - i.x0) * 0.06) * sp;
         ctx.beginPath(); ctx.moveTo(x0, y);
         ctx.quadraticCurveTo((x0 + x1) / 2, y + bow, x1, y);
-        ctx.quadraticCurveTo((x0 + x1) / 2, y + bow - i.dir * 0.3 * sp, x0, y);
+        ctx.quadraticCurveTo((x0 + x1) / 2, y + bow - i.dir * 0.42 * sp, x0, y);
         ctx.fill();
         break;
       }

@@ -12,14 +12,21 @@ export class Sound {
       this.ctx = new C({ latencyHint: 'interactive' });
       this.out = this.ctx.createDynamicsCompressor();
       this.out.threshold.value = -14; this.out.ratio.value = 4;
-      this.out.connect(this.ctx.destination);
+      const room = this.ctx.createGain(); // headroom, so loud chords do not crackle
+      room.gain.value = 0.85;
+      this.out.connect(room).connect(this.ctx.destination);
+      this.ctx.onstatechange = () => { if (this.ctx.state !== 'running') this.onlost?.(); };
       this.noise = this.ctx.createBuffer(1, this.ctx.sampleRate, this.ctx.sampleRate);
       const d = this.noise.getChannelData(0);
       for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
       this.begin();
-      this.load();
     }
-    if (this.ctx.state !== 'running') await this.ctx.resume().catch(() => {});
+    this.load();
+    // Wait a moment for the piano samples and the audio hardware, but never for long.
+    const most = (p, ms) => Promise.race([p, new Promise((ok) => setTimeout(ok, ms))]);
+    if (this.ctx.state !== 'running') await most(this.ctx.resume().catch(() => {}), 1500);
+    if (this.buffers.size < 10) await most(this.loading, 1500);
+    return this.ctx.state === 'running';
   }
 
   load() {
@@ -35,6 +42,7 @@ export class Sound {
         } catch { /* falls back to a synth tone */ }
       }));
     }
+    this.loading.then(() => { if (this.buffers.size < 10) this.loading = null; }); // try again next time
     return this.loading;
   }
 
@@ -52,15 +60,26 @@ export class Sound {
     this.live = new Set();
   }
 
-  stop() {
+  stop(fade = 0.05) {
     if (!this.main) return;
     const m = this.main;
     const t = this.ctx.currentTime;
     m.gain.setValueAtTime(m.gain.value, t);
-    m.gain.linearRampToValueAtTime(0, t + 0.05);
+    m.gain.linearRampToValueAtTime(0, t + fade);
     const nodes = this.live;
-    setTimeout(() => { for (const n of nodes) { try { n.stop(); } catch { /* already done */ } } m.disconnect(); }, 90);
+    setTimeout(() => { for (const n of nodes) { try { n.stop(); } catch { /* already done */ } } m.disconnect(); }, fade * 1000 + 40);
     this.main = null;
+  }
+
+  /** End every backing sound now; new ones go to a fresh bus. */
+  cutBacking() {
+    if (!this.main) return;
+    const old = this.bus.backing;
+    old.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
+    setTimeout(() => old.disconnect(), 400);
+    this.bus.backing = this.ctx.createGain();
+    this.bus.backing.gain.value = this.vol.backing;
+    this.bus.backing.connect(this.main);
   }
 
   mute(which, on) {

@@ -3,9 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
-import { readGray } from '../piano/js/omr.js';
-import { parseSongText } from '../piano/js/text.js';
-import { barSignature } from '../piano/js/model.js';
+import { readGray } from '../js/omr.js';
+import { parseSongText } from '../js/text.js';
+import { barSignature } from '../js/model.js';
 
 /** Minimal reader for 8-bit greyscale PNG files. */
 function png(file) {

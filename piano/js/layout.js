@@ -93,6 +93,7 @@ export function layoutSong(comp, { beatWidth = 7, fingers = true } = {}) {
         const tag = { h, t: ev.t, e: ev.end };
         if (!e.n.length) {
           if (!e.hid) push({ ...restGlyph(ev, b, X, off, layered, ev.v === topVoice, voices.length > 1 && real.length === 1 && !ev.v.some((z) => z.n.length)), ...tag, nk: `${b.k}.${h}.${ev.vi}.${ev.ei}.-1`, src: [b.bi, h, ev.vi, ev.ei, -1], w: 1 });
+          if (!e.hid) { const g = restGlyph(ev, b, X, off, layered, ev.v === topVoice, voices.length > 1 && real.length === 1 && !ev.v.some((z) => z.n.length)); for (let d = 0; d < (e.dots || 0); d++) push({ k: 'g', c: G.dot, x: g.x + 1.45 + d * 0.6, y: g.y - 0.5, ...tag }); }
           continue;
         }
         const ns = e.n.map((p, ni) => ({ p, ni, y: Y(p), step: stepOf(p), key: `${b.k}.${h}.${ev.vi}.${ev.ei}.${ni}` })).sort((p, q) => q.y - p.y);
@@ -124,7 +125,7 @@ export function layoutSong(comp, { beatWidth = 7, fingers = true } = {}) {
         for (const n of [...ns].reverse()) {
           const id = n.step;
           const cur = accState.has(id) ? accState.get(id) : keyAcc(b.key, n.p.l);
-          const tiedInto = ties[h].has(midiOf(n.p)) && ev.at === 0;
+          const tiedInto = ties[h].get(midiOf(n.p))?.end === ev.t && ev.at === 0;
           if (n.p.a !== cur && !tiedInto) { accs.push(n); accState.set(id, n.p.a); }
         }
         const cols = [];

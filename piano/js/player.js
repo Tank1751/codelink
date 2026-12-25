@@ -23,12 +23,13 @@ export function openPlayer(song, params) {
   if (chunk?.sameAs) chunk = chunks[chunk.sameAs - 1];
   if (chunk?.empty) chunk = null;
   const guided = !!chunk;
+  const listen = !guided && params.get('listen') === '1';
   // Parts are practised as written; the whole song follows its repeat signs.
   const comp = compile(song, playOrder(song, !guided && song.playRepeats !== false));
   const hasHand = { R: comp.notes.some((n) => n.hand === 'R'), L: comp.notes.some((n) => n.hand === 'L') };
 
   const eng = new Engine(sound);
-  Object.assign(eng.opts, { backing: S.backing, style: S.style, click: S.click, notes: S.notes, countIn: S.countIn, loop: guided });
+  Object.assign(eng.opts, { backing: S.backing, style: S.style, click: S.click, notes: listen ? 'all' : S.notes, countIn: S.countIn, loop: guided });
   const canvas = el('canvas.score');
   const kcanvas = el('canvas.keys');
   const score = new ScoreView(canvas);
@@ -53,7 +54,7 @@ export function openPlayer(song, params) {
   const lh = handBtn('L', 'Left hand');
   const rh = handBtn('R', 'Right hand');
   const flag = (name, label, key) => {
-    const b = iconBtn(name, label, () => { eng.opts[key] = !eng.opts[key]; S[key] = eng.opts[key]; saveSettings(); sync(); toast(`${label} ${eng.opts[key] ? 'on' : 'off'}`, 1200); }, 'flag');
+    const b = iconBtn(name, label, () => { if (key === 'backing') eng.setBacking(!eng.opts.backing); else eng.opts[key] = !eng.opts[key]; S[key] = eng.opts[key]; saveSettings(); sync(); toast(`${label} ${eng.opts[key] ? 'on' : 'off'}`, 1200); }, 'flag');
     b.dataset.k = key;
     return b;
   };
@@ -109,7 +110,10 @@ export function openPlayer(song, params) {
     sync();
     if (autoplay) eng.play();
   }
+  let ratedAt = 0;
   function rate(result) {
+    if (performance.now() - ratedAt < 800) return; // a double tap counts once
+    ratedAt = performance.now();
     const wasLearned = st.status === 'done' || st.status === 'due';
     if (wasLearned) {
       if (result === 'ok') { markStep(song.id, chunk, steps, 'touch'); eng.pause(); partDone(); return; }
@@ -121,9 +125,10 @@ export function openPlayer(song, params) {
     const before = stepI;
     const p = markStep(song.id, chunk, steps, result);
     st = { ...st, ...p };
+    toast('', 1);
     if (result === 'hard') {
       setSpeed(speedOf(steps[stepI], p));
-      toast(`Slower: ${pct(eng.speed)}. Take your time.`);
+      showHint(`Slower: ${pct(eng.speed)}. Take your time.`);
       const was = eng.playing;
       eng.pause();
       eng.seek(eng.range[0]);
@@ -153,7 +158,7 @@ export function openPlayer(song, params) {
 
   // --- State ---
   function setHands(h) {
-    eng.hands = h;
+    eng.setHands(h);
     score.hands = h;
     sync();
   }
@@ -167,14 +172,14 @@ export function openPlayer(song, params) {
     speedB.textContent = pct(eng.speed);
     for (const [b, h] of [[lh, 'L'], [rh, 'R']]) { b.setAttribute('aria-pressed', String(!!eng.hands[h])); b.disabled = !hasHand[h]; }
     for (const b of [bandB, clickB]) b.setAttribute('aria-pressed', String(!!eng.opts[b.dataset.k]));
-    title.replaceChildren(el('b', guided ? `Part ${chunk.n} · ${steps[stepI]?.label || ''}` : song.title),
-      el('small', guided ? `Step ${stepI + 1} of ${steps.length}${loops ? ` · round ${loops + 1}` : ` · ${barsText(chunk)}`}` : eng.range[0] > 0 || eng.range[1] < comp.end ? `Looping ${rangeText()}` : song.composer || 'Whole song'));
+    title.replaceChildren(el('b', guided ? steps[stepI]?.label || '' : song.title),
+      el('small', guided ? `Part ${chunk.n}, step ${stepI + 1}/${steps.length}${loops ? `, round ${loops + 1}` : ''}` : eng.range[0] > 0 || eng.range[1] < comp.end ? `Looping ${rangeText()}` : song.composer || 'Whole song'));
     if (eng.playing) hint.hidden = true;
   }
   const rangeText = () => {
-    const a = comp.bars[comp.barAtTick(eng.range[0] + 1)].bi + 1;
-    const b = comp.bars[comp.barAtTick(eng.range[1] - 1)].bi + 1;
-    return a === b ? `bar ${a}` : `bars ${a}–${b}`;
+    const a = comp.bars[comp.barAtTick(eng.range[0] + 1)].no;
+    const b = comp.bars[comp.barAtTick(eng.range[1] - 1)].no;
+    return a === b ? `bar ${a}` : `bars ${Math.max(1, a)}–${b}`;
   };
   function showHint(t) { hint.textContent = t; hint.hidden = false; }
 
@@ -203,14 +208,23 @@ export function openPlayer(song, params) {
     }
     sync();
   };
+  eng.on.speed = () => (ramp && eng.speed < ramp - 0.001 ? Math.min(ramp, Math.round((eng.speed + 0.05) * 100) / 100) : 0);
+  eng.on.blocked = () => { toast('The sound could not start. Close other apps that play sound, then tap again.', 4500); sync(); };
+  sound.onlost = () => { if (eng.playing) { eng.pause(); showHint('Paused. Tap to go on.'); } };
+  midi.onchange = () => {
+    if (midi.name || !eng.opts.wait) return;
+    eng.pause(); eng.opts.wait = false;
+    keys.held.clear(); keys.wrong.clear(); keys.draw();
+    toast('The piano was disconnected.');
+  };
   eng.on.loop = () => {
     loops++;
-    if (ramp && eng.speed < ramp - 0.001) { eng.speed = Math.min(ramp, Math.round((eng.speed + 0.05) * 100) / 100); }
     sync();
   };
   eng.on.finish = () => {
     sync();
     if (guided) return;
+    if (listen) { showHint('Tap to hear it again'); return; }
     const sp = progressOf(song.id);
     sp.last = Date.now();
     sp.plays = (sp.plays || 0) + 1;
@@ -221,7 +235,7 @@ export function openPlayer(song, params) {
       judged(),
       btn('Play again', () => { s.close(); settle().then(() => eng.play()); }, 'wide', 'play'),
       eng.speed < 1 ? btn(`Try ${pct(Math.min(1, eng.speed + 0.1))}`, () => { setSpeed(Math.min(1, eng.speed + 0.1)); s.close(); settle().then(() => eng.play()); }, 'ghost wide') : null,
-      next ? btn('Practice the tricky parts', () => openPart(next), 'ghost wide') : null]);
+      next ? btn('Practice in parts', () => openPart(next), 'ghost wide') : null]);
   };
 
   // --- Note by note ---
@@ -264,7 +278,7 @@ export function openPlayer(song, params) {
     const r = strip.getBoundingClientRect();
     const was = eng.playing;
     const tk = ((e.clientX - r.left) / r.width) * comp.end;
-    if (guided && (tk < eng.range[0] || tk >= eng.range[1])) { toast('You are practicing one part. Open "Play it all" to jump around.'); return; }
+    if (guided && (tk < eng.range[0] || tk >= eng.range[1])) { toast('You are practicing one part. Use "Play all" to jump around.'); return; }
     const b = comp.bars[Math.max(0, comp.barAtTick(tk))];
     eng.seek(b.t);
     if (was) eng.play();
@@ -294,6 +308,8 @@ export function openPlayer(song, params) {
 
   // --- Sheets ---
   let ramp = 0;
+  let autoLoop = false; // loop was switched on by choosing bars, not by hand
+  let loopRow = null;
   function speedSheet() {
     const big = el('b.bigpct', pct(eng.speed));
     const sl = el('input.range', { type: 'range', min: 30, max: 120, step: 5, oninput: () => put(sl.value / 100) });
@@ -310,10 +326,10 @@ export function openPlayer(song, params) {
     const save = (k) => (v) => { S[k] = v; if (k in eng.opts) eng.opts[k] = v; saveSettings(); sync(); };
     const waitRow = midi.name ? toggleRow('Wait for me', 'Stops at each note until you press the right keys on your piano', eng.opts.wait, (v) => { eng.pause(); eng.opts.wait = v; }) : null;
     sheet('Playing options', [
-      el('div.lab', el('span', 'Backing music'), seg([['band', 'Band'], ['pad', 'Soft chords'], ['beat', 'Drums']], eng.opts.style, (v) => { S.style = v; saveSettings(); eng.setStyle(v); if (!eng.opts.backing) save('backing')(true); }, 'Backing music')),
+      el('div.lab', el('span', 'Backing music'), seg([['band', 'Band'], ['pad', 'Soft chords'], ['beat', 'Drums']], eng.opts.style, (v) => { S.style = v; saveSettings(); eng.setStyle(v); if (!eng.opts.backing) { eng.setBacking(true); save('backing')(true); } }, 'Backing music')),
       el('div.lab', el('span', 'Piano notes from the phone'), seg([['off', 'Off'], ['other', 'Other hand'], ['all', 'Both hands']], eng.opts.notes, save('notes'), 'Piano notes')),
       toggleRow('Count-in', 'One bar of clicks before the music starts', eng.opts.countIn, save('countIn')),
-      guided ? null : toggleRow('Loop', 'Start again at the end', eng.opts.loop, (v) => { eng.opts.loop = v; }),
+      guided ? null : (loopRow = toggleRow('Loop', 'Start again at the end', eng.opts.loop, (v) => { eng.opts.loop = v; autoLoop = false; })),
       guided ? null : barsRow(),
       waitRow,
       toggleRow('Finger numbers', null, S.fingers, (v) => { save('fingers')(v); score.fingers = v; score.relayout(); }),
@@ -322,7 +338,7 @@ export function openPlayer(song, params) {
   }
   function barsRow() {
     const n = comp.bars.length;
-    const opt = (sel) => comp.bars.map((b, i) => el('option', { value: i, selected: i === sel }, String(b.bi + 1) + (comp.order.indexOf(b.bi) < i ? ' (repeat)' : '')));
+    const opt = (sel) => comp.bars.map((b, i) => el('option', { value: i, selected: i === sel }, (b.no ? String(b.no) : 'Upbeat') + (comp.order.indexOf(b.bi) < i ? ' (repeat)' : '')));
     const cur = [comp.barAtTick(eng.range[0] + 1), comp.barAtTick(eng.range[1] - 1)];
     const a = el('select.field', { onchange: () => put(true) }, opt(cur[0]));
     const b = el('select.field', { onchange: () => put(false) }, opt(cur[1]));
@@ -333,7 +349,8 @@ export function openPlayer(song, params) {
       const all = +a.value === 0 && +b.value === n - 1;
       eng.setRange(x.t, z.t + z.len);
       score.range = all ? null : [x.t, z.t + z.len];
-      if (!all) eng.opts.loop = true;
+      if (!all) { if (!eng.opts.loop) autoLoop = true; eng.opts.loop = true; } else if (autoLoop) { eng.opts.loop = false; autoLoop = false; }
+      if (loopRow) loopRow.querySelector('input').checked = eng.opts.loop;
       keys.fit(comp.notes.filter((m) => m.t >= x.t && m.t < z.t + z.len));
       sync();
     };
@@ -369,7 +386,7 @@ export function openPlayer(song, params) {
     if (!hits.size) return null;
     let ok = 0; let no = 0;
     for (const [a, b] of hits.values()) { ok += a; no += b; }
-    const worst = [...hits].filter((x) => x[1][1] > 1).sort((a, b) => b[1][1] - a[1][1]).slice(0, 3).map(([k]) => comp.bars[k].bi + 1);
+    const worst = [...hits].filter((x) => x[1][1] > 1).sort((a, b) => b[1][1] - a[1][1]).slice(0, 3).map(([k]) => comp.bars[k].no);
     hits.clear();
     return el('p', `${Math.round((ok / Math.max(1, ok + no)) * 100)}% of your notes were right.${worst.length ? ` Most slips: bar ${worst.join(', ')}.` : ''}`);
   }
@@ -397,11 +414,12 @@ export function openPlayer(song, params) {
     let nextT = null;
     for (const o of comp.onsets) {
       if (o.t > at + 1920 * 2) break;
-      if (o.t < eng.range[0] || o.t >= eng.range[1]) continue;
+      if (o.t >= eng.range[1]) break;
       for (const n of o.notes) {
+        if (n.t + n.dur <= eng.range[0] + 1) continue; // over before this part begins
         if (!eng.hands[n.hand]) continue;
         if (n.t <= at + 1 && n.t + n.dur - Math.min(60, n.dur * 0.15) > at && !counting) now.set(n.midi, { hand: n.hand, finger: n.finger });
-        else if (n.t > at + 1 && (nextT == null || n.t === nextT)) { nextT = n.t; next.set(n.midi, { hand: n.hand, finger: n.finger }); }
+        else if (Math.max(n.t, eng.range[0]) > at + 1 && (nextT == null || Math.max(n.t, eng.range[0]) === nextT)) { nextT = Math.max(n.t, eng.range[0]); next.set(n.midi, { hand: n.hand, finger: n.finger }); }
       }
     }
     keys.set(now, next);
@@ -431,8 +449,8 @@ export function openPlayer(song, params) {
         const last = state.settings.speeds?.[song.id];
         keys.fit(comp.notes);
         setHands({ R: hasHand.R || !hasHand.L, L: hasHand.L });
-        setSpeed(last || 0.8);
-        showHint('Tap to start. Drag to move.');
+        setSpeed(listen ? 1 : last || 0.8);
+        showHint(listen ? 'Tap to hear the song' : 'Tap to start. Drag to move.');
       }
       ro.observe(canvas);
       ro.observe(kcanvas);
@@ -443,8 +461,10 @@ export function openPlayer(song, params) {
     close() {
       cancelAnimationFrame(raf);
       eng.pause();
-      if (!guided) { (S.speeds ||= {})[song.id] = eng.speed; saveSettings(); }
+      if (!guided && !listen) { (S.speeds ||= {})[song.id] = eng.speed; saveSettings(); }
       midi.listener = null;
+      midi.onchange = null;
+      sound.onlost = null;
       ro.disconnect();
       document.removeEventListener('visibilitychange', onHide);
       removeEventListener('keydown', onKey);

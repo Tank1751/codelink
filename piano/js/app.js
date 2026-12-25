@@ -1,8 +1,8 @@
 import { el, icon, iconBtn, btn, sheet, toast, popSheet, dropSheets, closeSheets, settle, confirmSheet, promptSheet, seg, toggleRow, plural } from './ui.js';
-import { state, songs, loadState, saveSettings, saveProgress, dayKey, exportBackup, importBackup } from './store.js';
+import { state, songs, meta, loadState, saveSettings, saveProgress, dayKey, exportBackup, importBackup } from './store.js';
 import { makeChunks, reasonText } from './analyze.js';
 import { applyFingering } from './fingering.js';
-import { findIssues, compile, newId } from './model.js';
+import { findIssues, compile } from './model.js';
 import { formatSongText, parseSongText } from './text.js';
 
 import { drawPrint } from './songprint.js';
@@ -28,7 +28,11 @@ export function go(hash, replace = false) {
     route();
   });
 }
+let leaving = false;
 export function back(parent = '#/') {
+  if (leaving) return; // a double tap goes back one page, not two
+  leaving = true;
+  setTimeout(() => { leaving = false; }, 400);
   closeSheets();
   settle().then(() => { if (depthNow() > 0) history.back(); else go(parent, true); });
 }
@@ -99,8 +103,9 @@ async function homePage() {
 
   const practised = list.filter((s) => state.progress[s.id]?.last);
   const cur = practised[0] || list[0];
-  const next = cur && nextUp(cur.id, chunksOf(cur).chunks);
-  if (cur && next) node.append(nextCard(cur, next, practised.length > 0));
+  // The song played last, or the next one that still has something to learn.
+  const todo = [...practised, ...list].find((s) => nextUp(s.id, chunksOf(s).chunks));
+  if (todo) node.append(nextCard(todo, nextUp(todo.id, chunksOf(todo).chunks), practised.includes(todo)));
   if (cur) node.append(...week());
 
   if (list.length) {
@@ -138,7 +143,7 @@ function nextCard(song, chunk, going) {
     el('span.next-p', { html: icon('play', 28) }));
 }
 const keyText = (k) => (k ? `${Math.abs(k)} ${k > 0 ? 'sharp' : 'flat'}${Math.abs(k) > 1 ? 's' : ''} (${(k > 0 ? 'F♯ C♯ G♯ D♯ A♯ E♯ B♯' : 'B♭ E♭ A♭ D♭ G♭ C♭ F♭').split(' ').slice(0, Math.abs(k)).join(' ')})` : 'No sharps or flats');
-export const barsText = (c) => (c.from === c.to ? `bar ${c.from + 1}` : `bars ${c.from + 1}–${c.to + 1}`);
+export const barsText = (c) => (c.a === c.b ? `bar ${c.a}` : `bars ${c.a}–${c.b}`);
 
 function week() {
   const days = [];
@@ -169,7 +174,10 @@ function songPage(song) {
   }
   const next = nextUp(song.id, chunks);
   const steps = (x) => stepsFor(x, chunks[x.n - 2]);
-  node.append(el('div.row.lead', btn(next ? 'Practice' : 'All learned', () => next && go(`#/play/${song.id}?chunk=${next.n}`), next ? 'grow' : 'grow quiet', next ? 'play' : 'check'), btn('Play it all', () => go(`#/play/${song.id}`), 'ghost grow')));
+  const playAll = () => go(`#/play/${song.id}`);
+  if (!next) node.append(el('p.muted.tight', 'You have learned every part. Now play it from start to end.'));
+  node.append(el('div.row.lead', next ? btn('Practice', () => go(`#/play/${song.id}?chunk=${next.n}`), 'grow', 'play') : btn('Play all', playAll, 'grow', 'play'),
+    next ? btn('Play all', playAll, 'ghost grow') : null, btn('Listen', () => go(`#/play/${song.id}?listen=1`), 'ghost grow')));
 
   const uniq = chunks.filter((x) => !x.empty && !x.sameAs);
   const hard = uniq.filter((x) => x.level === 3).length;
@@ -182,7 +190,7 @@ function songPage(song) {
     const label = st.status === 'done' ? 'Learned' : st.status === 'due' ? 'Refresh' : st.status === 'going' ? `Step ${Math.min(st.step + 1, steps(x).length)} of ${steps(x).length}` : '';
     list.append(el(`button.part${x === next ? '.is-next' : ''}${x.sameAs ? '.same' : ''}`, { type: 'button', onclick: () => go(`#/play/${song.id}?chunk=${x.sameAs || x.n}`) },
       el('span.num', String(x.n)),
-      el('span.part-t', el('b', cap(barsText(x))), el('small', x.sameAs ? `Same as part ${x.sameAs}` : x.reasons.length ? reasonText(x.reasons) : 'Nothing tricky here')),
+      el('span.part-t', el('b', cap(barsText(x))), el('small', x.sameAs ? `Same as part ${x.sameAs}` : x.reasons.length ? reasonText(x.reasons) : ['', 'Nothing tricky here', 'A little busier', 'A lot going on'][x.level])),
       el('span.part-r', label ? el(`small.st.${st.status}`, label) : null, x.sameAs ? null : level(x.level))));
   }
   node.append(list);
@@ -206,7 +214,7 @@ function songMenu(song) {
     item('text', 'Title, speed and repeats', () => details(song)),
     item('share', 'Save as a text file', () => download(`${song.title}.txt`, formatSongText(song))),
     item('undo', 'Reset practice progress', async () => { if (await confirmSheet('Reset progress?', 'All parts of this song go back to the start. The song itself stays.', 'Reset', true)) { delete state.progress[song.id]; await saveProgress(); route(); } }),
-    item('trash', 'Delete song', async () => { if (await confirmSheet('Delete this song?', `"${song.title}" and its practice progress will be removed from this phone.`, 'Delete', true)) { await songs.del(song.id); delete state.progress[song.id]; await saveProgress(); toast('Song deleted'); back('#/'); } })));
+    item('trash', 'Delete song', async () => { if (await confirmSheet('Delete this song?', `"${song.title}" and its practice progress will be removed from this phone.`, 'Delete', true)) { await songs.del(song.id); await meta.del(`crops:${song.id}`); delete state.progress[song.id]; await saveProgress(); toast('Song deleted'); back('#/'); } })));
 }
 
 function details(song) {
@@ -276,7 +284,7 @@ async function start() {
   await Promise.allSettled([document.fonts.load('40px Leland', '\uE050'), document.fonts.load('700 16px Figtree')]);
   if (!state.settings.seeded) {
     state.settings.seeded = true;
-    if (!(await songs.all()).length) await adopt({ ...parseSongText(DEMO).song, id: newId() });
+    if (!(await songs.all()).length) await adopt({ ...parseSongText(DEMO).song, id: 'demo' });
     await saveSettings();
   }
   midi.restore();

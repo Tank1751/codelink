@@ -7,6 +7,8 @@ import { importFile } from './import.js';
 import { findIssues, newId } from './model.js';
 import { applyFingering } from './fingering.js';
 
+const FULL = 'Could not save. The phone may be out of space.';
+
 export async function openAdd(params) {
   const target = params.get('to') ? await songs.get(params.get('to')) : null;
   let files = [];
@@ -21,7 +23,11 @@ export async function openAdd(params) {
   const chooseB = btn('Choose screenshots', () => pick.click(), 'wide', 'image');
 
   function addFiles(list) {
-    files.push(...list.filter((f) => f.type.startsWith('image/')));
+    const pics = list.filter((f) => f.type.startsWith('image/'));
+    const fresh = pics.filter((f) => !files.some((o) => o.name === f.name && o.size === f.size && o.lastModified === f.lastModified));
+    if (!pics.length && list.length) toast('That is not a picture. Take a screenshot of the page and add that.', 4000);
+    else if (fresh.length < pics.length) toast('That page is already in the list.');
+    files.push(...fresh);
     show();
   }
   function show() {
@@ -39,6 +45,7 @@ export async function openAdd(params) {
   }
 
   let busy = false;
+  let closed = false;
   async function read() {
     if (busy) return;
     busy = true;
@@ -47,7 +54,8 @@ export async function openAdd(params) {
     try {
       const { readPages } = await import('./omr.js');
       const res = await readPages(files, (p, text) => { bar.firstChild.style.width = `${Math.round(p * 100)}%`; status.textContent = text; });
-      if (!res.bars.length) throw new Error('No sheet music was found in this image. Make sure whole lines of music are visible, or use a free AI instead.');
+      if (closed) return;
+      if (!res.bars.length) throw new Error('No sheet music was found. Use a straight screenshot, not a photo, with whole lines of music from the clef on the left to the end on the right. Or use a free AI instead.');
       await finish({ id: newId(), title: 'New song', composer: '', key: res.key, time: res.time, tempo: res.tempo, bars: res.bars }, res.crops, true, res);
     } catch (e) {
       console.error(e);
@@ -67,12 +75,13 @@ export async function openAdd(params) {
       if (song.bars[0] && song.time.join() !== lastOf(target, 'time').join() && found.timeFound !== false) song.bars[0].time = song.time;
       target.bars.push(...song.bars);
       applyFingering(target);
-      await saveSong(target);
-      if (crops) { const old = (await meta.get(`crops:${target.id}`)) || []; while (old.length < offset) old.push(null); await meta.put(`crops:${target.id}`, old.concat(crops)); }
-      toast(`Added ${plural(song.bars.length, 'bar')}`);
+      try { await saveSong(target); } catch (e) { target.bars.length = offset; throw new Error(FULL); }
+      if (crops) { const old = (await meta.get(`crops:${target.id}`)) || []; while (old.length < offset) old.push(null); await meta.put(`crops:${target.id}`, old.concat(crops)).catch(() => {}); }
+      toast(`Added ${plural(song.bars.length, 'bar')}${found.failed?.length ? `, but page ${found.failed.join(' and ')} could not be read` : ''}`);
       go(findIssues(target).length ? `#/edit/${target.id}?bar=${offset + 1}` : `#/song/${target.id}`, true);
       return;
     }
+    const missed = found.failed?.length ? `Page ${found.failed.join(' and ')} could not be read and is left out. ` : '';
     const t = el('input.field', { value: song.title === 'New song' ? '' : song.title, placeholder: 'e.g. One Piece: Bink\'s Sake' });
     t.setAttribute('aria-label', 'Song name');
     const tempo = el('input.field', { type: 'number', min: 20, max: 300, value: song.tempo, inputMode: 'numeric' });
@@ -83,14 +92,15 @@ export async function openAdd(params) {
       song.title = t.value.trim() || 'New song';
       const n = Math.round(+tempo.value);
       if (n >= 20 && n <= 300) song.tempo = n;
-      await adopt(song);
-      if (crops) await meta.put(`crops:${song.id}`, crops);
+      try { await adopt(song); } catch (e) { console.error(e); saved = false; toast(FULL, 4500); return; }
+      if (crops) await meta.put(`crops:${song.id}`, crops).catch(() => {});
       go(scanned && bad ? `#/edit/${song.id}?check=1` : `#/song/${song.id}`, true);
     };
     sheet(`Found ${plural(song.bars.length, 'bar')}`, [
-      el('p.muted.tight', bad ? `${plural(bad, 'bar')} may have mistakes. You can compare them with your screenshot next.` : scanned ? 'The rhythm of every bar adds up. Listen through once to catch any wrong notes.' : 'Everything adds up.'),
+      el('p.muted.tight', missed + (bad ? `${plural(bad, 'bar')} may have mistakes. You can compare them with your screenshot next.` : scanned ? 'The rhythm of every bar adds up. Tap Listen on the next page to catch any wrong notes.' : 'Everything adds up.')),
       el('label.lab', el('span', 'Song name'), t),
       el('label.lab', el('span', 'Full speed (beats per minute)'), tempo),
+      scanned && crops ? el('p.muted.tight', 'The speed is not read from the picture. If your sheet shows a number at the top left, like "= 120", type it here.') : null,
       btn('Save song', save, 'wide', 'check')]);
   }
   const lastOf = (s, k) => { for (let i = s.bars.length - 1; i >= 0; i--) if (s.bars[i][k] != null) return s.bars[i][k]; return s[k]; };
@@ -142,5 +152,5 @@ export async function openAdd(params) {
       el('button.item', { type: 'button', html: icon('text'), onclick: () => aiSheet() }, el('span', 'Use a free AI', el('small', 'Let Claude or ChatGPT read the notes, then paste the answer'))), fpick));
   const onPaste = (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) addFiles(fs); };
   addEventListener('paste', onPaste);
-  return { node, close: () => { removeEventListener('paste', onPaste); urls.forEach(URL.revokeObjectURL); } };
+  return { node, close: () => { closed = true; removeEventListener('paste', onPaste); urls.forEach(URL.revokeObjectURL); } };
 }

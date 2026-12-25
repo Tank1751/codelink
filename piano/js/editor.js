@@ -1,6 +1,6 @@
 // Fix notes and fingers: tap a note, change it, hear it.
 import { el, icon, iconBtn, btn, sheet, toast, settle } from './ui.js';
-import { compile, findIssues } from './model.js';
+import { compile, findIssues, barNo } from './model.js';
 import { ScoreView, readTheme } from './score.js';
 import { applyFingering } from './fingering.js';
 import { stepOf, midiOf, keyAcc, pitchFromStep, letterName } from './theory.js';
@@ -25,7 +25,7 @@ export function openEditor(song, params) {
   score.maxSp = 15;
   const crop = el('div.crop', { hidden: true });
   const where = el('button.ptitle', { type: 'button', onclick: () => barSheet() });
-  const undoB = iconBtn('undo', 'Undo', () => { const u = undo.pop(); if (!u) return; song.bars = u; sel = null; refresh(true); });
+  const undoB = iconBtn('undo', 'Undo', () => { const u = undo.pop(); if (!u) return; song.bars = u.bars; if (crops) { crops = u.crops; delete crop.dataset.b; meta.put(`crops:${song.id}`, crops).catch(() => {}); } sel = null; refresh(true); });
   const issueB = el('button.issue', { type: 'button', onclick: () => nextIssue() });
   const tools = el('div.tools');
   const node = el('main.player.editor',
@@ -43,16 +43,17 @@ export function openEditor(song, params) {
   async function flush() {
     if (!dirty) return;
     dirty = false;
-    await saveSong(song);
+    try { await saveSong(song); } catch (e) { console.error(e); dirty = true; toast('Could not save. The phone may be out of space.', 4500); }
   }
   function change(fn) {
-    undo.push(clone(song.bars));
+    undo.push({ bars: clone(song.bars), crops: crops && [...crops] });
     if (undo.length > 40) undo.shift();
     fn();
     applyFingering(song);
     refresh(true);
   }
-  const barNow = () => Math.max(0, Math.min(song.bars.length - 1, comp.barAtTick(tick + 1)));
+  const name = (i) => (barNo(song, i) ? `Bar ${barNo(song, i)}` : 'Upbeat');
+  const barNow = () => (sel ? sel[0] : Math.max(0, Math.min(song.bars.length - 1, comp.barAtTick(tick + 1))));
   const at = () => sel && song.bars[sel[0]]?.[sel[1]]?.[sel[2]]?.[sel[3]];
   const noteAt = () => { const e = at(); return e && sel[4] >= 0 ? e.n[sel[4]] : null; };
   const selKey = () => sel && `${sel[0]}.${sel[1]}.${sel[2]}.${sel[3]}.${sel[4]}`;
@@ -61,13 +62,13 @@ export function openEditor(song, params) {
     const bad = new Set(issues.map((i) => i.bar));
     score.draw(tick, { active: false, selected: selKey(), issues: bad });
     const b = barNow();
-    where.replaceChildren(el('b', `Bar ${b + 1} of ${song.bars.length}`), el('small', issues.find((i) => i.bar === b)?.text || 'Tap a note to change it'));
+    where.replaceChildren(el('b', `${name(b)} of ${barNo(song, song.bars.length - 1)}`), el('small', issues.find((i) => i.bar === b)?.text || 'Tap a note to change it'));
     issueB.hidden = !issues.length;
     issueB.textContent = `${bad.size} to check`;
     undoB.disabled = !undo.length;
     const src = crops && crops[b];
     crop.hidden = !src;
-    if (src && crop.dataset.b !== String(b)) { crop.dataset.b = b; crop.replaceChildren(el('img', { src, alt: `Bar ${b + 1} in your screenshot` })); }
+    if (src && crop.dataset.b !== String(b)) { crop.dataset.b = b; crop.replaceChildren(el('img', { src, alt: `${name(b)} in your screenshot` })); }
   }
   function goBar(i) {
     const b = comp.bars[Math.max(0, Math.min(comp.bars.length - 1, i))];
@@ -104,7 +105,7 @@ export function openEditor(song, params) {
     } else rows.push(el('div.trow', el('span.tl', e.hid ? 'Gap' : 'Rest'), btn('Make it a note', () => change(() => { const ev = at(); delete ev.hid; ev.n = [nearPitch()]; sel[4] = 0; }), 'ghost slim'), btn('Remove', remove, 'ghost slim')));
     rows.push(el('div.trow', el('span.tl', 'Length'),
       ...[[1, '1/1'], [2, '1/2'], [4, '1/4'], [8, '1/8'], [16, '1/16']].map(([b, s]) => small(s, () => change(() => { at().b = b; }), e.b === b, `${s} note`)),
-      small('Dot', () => change(() => { const v = at(); v.dots = v.dots ? 0 : 1; }), e.dots, 'Dotted'), small('3', () => change(() => { const v = at(); v.tup = v.tup ? null : [3, 2]; }), e.tup, 'Triplet'),
+      small('Dot', () => change(() => { const v = at(); v.dots = v.dots ? 0 : 1; }), e.dots, 'Dotted'), small('Triplet', () => change(() => { const v = at(); v.tup = v.tup ? null : [3, 2]; }), e.tup, 'Triplet'),
       el('span.gap'), small('+ after', addAfter, false, 'Add a note after this')));
     tools.replaceChildren(...rows);
   }
@@ -182,7 +183,7 @@ export function openEditor(song, params) {
     const b = song.bars[i];
     const text = ['R', 'L'].flatMap((h) => (b[h].length ? b[h] : [[]]).map((v, k) => `${h}${k ? k + 1 : ''}: ${formatVoice(v)}`)).join('\n');
     const ta = el('textarea.field.mono', { value: text, rows: 6, spellcheck: false, autocapitalize: 'off' });
-    ta.setAttribute('aria-label', `Bar ${i + 1} as text`);
+    ta.setAttribute('aria-label', `${name(i)} as text`);
     const msg = el('p.muted.tight', 'R is the right hand, L the left. C4/4 is a quarter note, [C4 E4]/2 a half-note chord, r/4 a rest, C4/8t a triplet.');
     const read = () => {
       const out = { R: [], L: [] }; const warn = [];
@@ -194,20 +195,28 @@ export function openEditor(song, params) {
       }
       return { out, warn };
     };
-    const s = sheet(`Bar ${i + 1}`, [ta, msg, btn('Save bar', () => {
+    const s = sheet(name(i), [ta, msg, btn('Save bar', () => {
       const { out, warn } = read();
       if (warn.length) { msg.textContent = `Please check: ${warn[0]}`; msg.classList.add('bad'); return; }
       sel = null;
       change(() => { song.bars[i].R = out.R; song.bars[i].L = out.L; delete song.bars[i].unsure; });
       s.close();
     }, 'wide'), el('div.row', btn('Add empty bar after', () => { sel = null; change(() => { song.bars.splice(i + 1, 0, { R: [emptyBar(i)], L: [emptyBar(i)] }); shiftCrops(i + 1, 1); }); s.close(); settle().then(() => goBar(i + 1)); }, 'ghost grow'),
-      song.bars.length > 1 ? btn('Delete bar', () => { sel = null; change(() => { song.bars.splice(i, 1); shiftCrops(i, -1); }); s.close(); settle().then(() => goBar(Math.min(i, song.bars.length - 1))); }, 'ghost grow') : null)]);
+      song.bars.length > 1 ? btn('Delete bar', () => { sel = null; change(() => { dropBar(i); shiftCrops(i, -1); }); s.close(); settle().then(() => goBar(Math.min(i, song.bars.length - 1))); }, 'ghost grow') : null)]);
   }
   const emptyBar = (i) => { const [n, d] = comp.bars[i].time; const v = []; for (let k = 0; k < n; k++) v.push({ b: d, dots: 0, tup: null, n: [] }); return v; };
+  function dropBar(i) {
+    // What was printed at this bar still counts for the bars after it.
+    const [b] = song.bars.splice(i, 1);
+    const after = song.bars[i];
+    if (after) for (const k of ['time', 'key', 'tempo', 'clefR', 'clefL', 'section', 'repeatStart']) if (b[k] != null && after[k] == null) after[k] = b[k];
+    if (b.repeatEnd && song.bars[i - 1]) song.bars[i - 1].repeatEnd = true;
+  }
   function shiftCrops(i, d) {
     if (!crops) return;
     if (d > 0) crops.splice(i, 0, null); else crops.splice(i, 1);
-    meta.put(`crops:${song.id}`, crops);
+    delete crop.dataset.b;
+    meta.put(`crops:${song.id}`, crops).catch(() => {});
   }
 
   // --- Touch ---
@@ -240,7 +249,7 @@ export function openEditor(song, params) {
       score.theme = readTheme();
       refresh(false);
       if (params.get('check')) nextIssue();
-      if (params.get('bar')) goBar(+params.get('bar') - 1);
+      if (params.get('bar')) goBar((parseInt(params.get('bar'), 10) || 1) - 1);
       ro.observe(canvas);
       meta.get(`crops:${song.id}`).then((c) => { if (Array.isArray(c)) { crops = c; draw(); } });
     },

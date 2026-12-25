@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSongText, formatSongText } from '../piano/js/text.js';
-import { compile, findIssues, playOrder } from '../piano/js/model.js';
-import { applyFingering } from '../piano/js/fingering.js';
-import { makeChunks, reasonText } from '../piano/js/analyze.js';
-import { DEMO } from '../piano/js/demo.js';
+import { parseSongText, formatSongText } from '../js/text.js';
+import { compile, findIssues, playOrder } from '../js/model.js';
+import { applyFingering } from '../js/fingering.js';
+import { makeChunks, reasonText } from '../js/analyze.js';
+import { DEMO } from '../js/demo.js';
 import { song, scale } from './helpers.js';
 
 test('song text survives a round trip', () => {

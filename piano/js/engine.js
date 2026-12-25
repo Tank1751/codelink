@@ -30,14 +30,14 @@ export class Engine {
       band: backing(c, this.opts.style),
       click: c.bars.flatMap((b) => {
         const bt = beatTicks(b.time);
-        return Array.from({ length: Math.max(1, Math.round(b.len / bt)) }, (_, i) => ({ s: c.tickToSec(b.t + i * bt), strong: i === 0 }));
+        return Array.from({ length: Math.max(1, Math.round(b.len / bt)) }, (_, i) => ({ s: c.tickToSec(b.t + i * bt), strong: i === 0 && !b.bar.pickup }));
       }),
     };
   }
 
   setStyle(style) {
     this.opts.style = style;
-    if (this.comp) { this.queue.band = backing(this.comp, style); this.point(); }
+    if (this.comp) { this.queue.band = backing(this.comp, style); this.restartBand(); }
   }
 
   setRange(a, b) {
@@ -48,85 +48,136 @@ export class Engine {
   get startSec() { return this.comp.tickToSec(this.range[0]); }
   get endSec() { return this.comp.tickToSec(this.range[1]); }
 
+  /**
+   * Time runs in rounds. A round starts at audio time `at` and song second `sec`, which lies
+   * before `from` while counting in. The next round is lined up before this one ends, so that
+   * looping never adds a gap.
+   */
+  roundAt(t) { return this.next && t >= this.next.at ? this.next : this.cur; }
+
   /** Song position in seconds as heard right now. */
   pos(latency = 0) {
     if (!this.playing) return this.sec;
-    const p = this.aSec + (this.sound.now - latency - this.aCtx) * this.speed;
+    const t = this.sound.now - latency;
+    const r = this.roundAt(t);
+    const p = r.sec + (t - r.at) * r.speed;
     return this.hold != null ? Math.min(p, this.hold) : p;
   }
   get tick() { return this.comp ? this.comp.secToTick(this.pos(this.sound.latency)) : 0; }
 
   /** During the count-in: { n: beat number, of }. Otherwise null. */
   get count() {
-    if (!this.playing || !this.cin) return null;
+    if (!this.playing) return null;
+    const { cin } = this.roundAt(this.sound.now - this.sound.latency);
+    if (!cin) return null;
     const p = this.pos(this.sound.latency);
-    if (p >= this.cin.to) return null;
-    const i = Math.floor((p - this.cin.from) / this.cin.beat + 1e-6);
-    return { n: Math.max(0, i) + 1, of: this.cin.beats };
+    if (p >= cin.to) return null;
+    const i = Math.floor((p - cin.from) / cin.beat + 1e-6);
+    return { n: (Math.max(0, i) % cin.per) + 1, of: cin.per };
   }
 
   async play() {
     if (this.playing || !this.comp) return;
     const token = (this.token = {});
-    await this.sound.unlock();
+    const ok = await this.sound.unlock();
     if (this.token !== token || this.playing) return; // paused again while waking up
+    if (ok === false) { this.token = null; this.on.blocked?.(); return; }
     if (this.sec >= this.endSec - 0.02 || this.sec < this.startSec - 0.02) this.sec = this.startSec;
-    this.start(this.sec);
+    this.sound.begin();
+    this.sound.mute('backing', !this.opts.backing);
+    this.cur = this.round(this.sec, this.sound.now + 0.08);
+    this.next = null;
+    this.hold = null;
+    if (this.opts.wait) this.arm(this.sec);
     this.playing = true;
     this.timer = setInterval(() => this.pump(), 25);
     this.pump();
     this.on.state?.();
   }
 
-  start(from) {
-    this.sound.begin();
-    const t0 = this.sound.now + 0.08;
-    this.cin = null;
-    let sec = from;
+  /** Set up a round that starts sounding at audio time `at`. */
+  round(from, at) {
+    const r = { from, at, sec: from, speed: this.speed, cin: null, queue: { ...this.queue, count: [] }, ptr: {} };
     if (this.opts.countIn && !this.opts.wait) {
       const c = this.comp;
       const tk = c.secToTick(from);
       const b = c.bars[Math.max(0, c.barAtTick(tk + 1))];
       const bt = beatTicks(b.time);
-      let beats = Math.max(1, Math.round(b.full / bt));
-      if (beats < 3) beats *= 2;
+      const per = Math.max(1, Math.round(b.full / bt));
+      // One bar of clicks, then on to the beat where the music comes in (a short first bar comes in late).
+      const into = Math.max(0, Math.round((tk - b.t + (b.bar.pickup ? b.full - b.len : 0)) / bt) % per);
+      const beats = (per < 3 ? per * 2 : per) + into;
       const beat = bt * b.spt;
-      sec = from - beats * beat;
-      this.cin = { from: sec, to: from, beat, beats };
-      for (let i = 0; i < beats; i++) this.sound.click(t0 + (i * beat) / this.speed, i === 0);
+      r.sec = from - beats * beat;
+      r.cin = { from: r.sec, to: from, beat, beats, per };
+      r.queue.count = Array.from({ length: beats }, (_, i) => ({ s: r.sec + i * beat, strong: i % per === 0 }));
     }
-    this.aSec = sec;
-    this.aCtx = t0;
-    this.from = from;
-    this.point(from);
-    this.hold = null;
-    if (this.opts.wait) this.arm(from);
+    this.point(r, from);
+    return r;
   }
 
-  /** Move each queue to the first event that has not been scheduled yet. */
-  point(at = this.playing ? Math.max(this.from ?? 0, this.pos() + AHEAD * this.speed) : this.sec) {
-    if (!this.queue) return;
-    this.ptr = {};
-    for (const k of Object.keys(this.queue)) this.ptr[k] = search(this.queue[k], (e) => e.s < at - 1e-4) + 1;
+  /** Aim every queue at the first event not yet due. What already sounds at that point starts there again. */
+  point(r, at, only) {
+    for (const k of Object.keys(r.queue)) {
+      if (only && k !== only) continue;
+      if (k === 'count') { r.ptr[k] = 0; continue; }
+      const q = r.queue[k];
+      const i = search(q, (e) => e.s < at - 1e-4) + 1;
+      const held = q.slice(0, i).filter((e) => e.d && e.s + e.d > at + 0.12).map((e) => ({ ...e, s: at, d: e.s + e.d - at }));
+      r.queue[k] = held.length ? [...held, ...q.slice(i)] : q;
+      r.ptr[k] = held.length ? 0 : i;
+    }
   }
 
   pump() {
     if (!this.playing) return;
+    const now = this.sound.now;
+    if (this.next && now - this.sound.latency >= this.next.at) { this.cur = this.next; this.next = null; this.on.loop?.(); }
+    const r = this.cur;
     const here = this.pos();
-    if (this.hold == null && here >= this.endSec) { this.finish(); return; }
+    if (!this.next && this.hold == null) {
+      const endAt = r.at + (this.endSec - r.sec) / r.speed;
+      if (this.opts.loop && endAt - now < AHEAD) {
+        const v = this.on.speed?.();
+        if (v) this.speed = v;
+        this.next = this.round(this.startSec, Math.max(now, endAt));
+        if (this.opts.wait) { this.cur = this.next; this.next = null; this.on.loop?.(); this.arm(this.startSec); }
+      } else if (!this.opts.loop && here >= this.endSec) { this.finish(); return; }
+    }
     if (this.opts.wait) return;
-    const until = Math.min(this.endSec - 1e-3, here + AHEAD * this.speed);
-    const when = (s) => Math.max(this.sound.now, this.aCtx + (s - this.aSec) / this.speed);
+    this.schedule(r);
+    if (this.next) this.schedule(this.next);
+  }
+
+  schedule(r) {
+    const now = this.sound.now;
+    const until = Math.min(this.endSec - 1e-3, r.sec + (now + AHEAD - r.at) * r.speed);
+    const when = (s) => Math.max(now, r.at + (s - r.sec) / r.speed);
     const run = (k, fn) => {
-      const q = this.queue[k];
-      while (this.ptr[k] < q.length && q[this.ptr[k]].s < until) fn(q[this.ptr[k]++]);
+      const q = r.queue[k];
+      while (r.ptr[k] < q.length && q[r.ptr[k]].s < until) fn(q[r.ptr[k]++]);
     };
-    run('band', (e) => { if (this.opts.backing) this.sound.band(when(e.s), e.d ? { ...e, d: Math.min(e.d, this.endSec - e.s) } : e, this.speed); });
+    const cap = (e) => Math.min(e.d, this.endSec - e.s);
+    run('count', (e) => this.sound.click(when(e.s), e.strong));
+    run('band', (e) => this.sound.band(when(e.s), e.d ? { ...e, d: cap(e) } : e, r.speed));
     run('click', (e) => { if (this.opts.click) this.sound.click(when(e.s), e.strong); });
     run('notes', (e) => {
       if (!this.hears(e.n.hand)) return;
-      this.sound.note(when(e.s) + (e.n.arp ? e.n.ni * 0.045 : 0), e.n.midi, e.d / this.speed);
+      this.sound.note(when(e.s) + (e.n.arp ? e.n.ni * 0.045 : 0), e.n.midi, cap(e) / r.speed);
     });
+  }
+
+  /** Start the backing afresh from here, for a new style or speed. */
+  restartBand() {
+    if (!this.playing || this.opts.wait) return;
+    this.sound.cutBacking();
+    this.sound.mute('backing', !this.opts.backing);
+    for (const r of [this.cur, this.next]) if (r) { r.queue.band = this.queue.band; this.point(r, Math.max(r.from, r === this.cur ? this.pos() : r.from), 'band'); }
+  }
+
+  setBacking(on) {
+    this.opts.backing = on;
+    if (this.playing) this.sound.mute('backing', !on);
   }
 
   hears(hand) {
@@ -134,30 +185,23 @@ export class Engine {
   }
 
   finish() {
-    this.hold = null;
-    if (this.opts.loop) {
-      this.sec = this.startSec;
-      this.on.loop?.();
-      if (!this.playing) return;
-      this.start(this.startSec);
-      return;
-    }
-    this.pause();
+    this.pause(true);
     this.sec = this.startSec;
     this.on.finish?.();
   }
 
-  pause() {
+  /** gently: let the last notes ring out. */
+  pause(gently = false) {
     this.token = null;
     if (!this.playing) return;
-    const p = this.pos();
+    const p = Math.max(this.pos(), this.roundAt(this.sound.now).from); // pausing in the count-in stays put
     clearInterval(this.timer);
+    clearTimeout(this.bandT);
     this.playing = false;
     this.sec = Math.max(this.startSec, Math.min(this.endSec, p));
-    this.from = null;
-    this.cin = null;
+    this.cur = this.next = null;
     this.hold = null;
-    this.sound.stop();
+    this.sound.stop(gently ? 0.5 : 0.05);
     this.on.state?.();
   }
 
@@ -167,16 +211,26 @@ export class Engine {
     const was = this.playing;
     if (was) this.pause();
     this.sec = this.comp.tickToSec(Math.max(this.range[0], Math.min(this.range[1], tick)));
-    this.from = null;
   }
 
   setSpeed(v) {
+    if (v === this.speed) return;
     if (this.playing) {
-      const p = this.pos();
-      this.aSec = p;
-      this.aCtx = this.sound.now;
-      this.speed = v;
-    } else this.speed = v;
+      const now = this.sound.now;
+      const r = this.roundAt(now);
+      r.sec += (now - r.at) * r.speed;
+      r.at = now;
+      r.speed = v;
+      if (this.next && this.next !== r) this.next = null; // line it up again at the new speed
+      clearTimeout(this.bandT);
+      this.bandT = setTimeout(() => this.restartBand(), 200);
+    }
+    this.speed = v;
+  }
+
+  setHands(h) {
+    this.hands = h;
+    if (this.playing && this.opts.wait) this.arm(this.pos());
   }
 
   /** Jump to the next or previous thing to play, for going note by note. */
@@ -195,9 +249,14 @@ export class Engine {
   arm(fromSec) {
     const c = this.comp;
     const tk = c.secToTick(fromSec);
-    this.targets = c.onsets.filter((o) => o.t >= tk - 1 && o.t < this.range[1])
-      .map((o) => ({ s: c.tickToSec(o.t), need: new Set(o.notes.filter((n) => this.hands[n.hand]).map((n) => n.midi)), bar: o.notes[0].bar }))
-      .filter((o) => o.need.size);
+    const at = new Map();
+    for (const n of c.notes) {
+      if (!this.hands[n.hand] || n.t + n.dur <= tk + 1 || n.t >= this.range[1]) continue;
+      if (n.t < tk - 1 && tk > this.range[0] + 1) continue; // only a part's very start asks for notes held over
+      const t = Math.max(n.t, tk);
+      (at.get(t) || at.set(t, []).get(t)).push(n);
+    }
+    this.targets = [...at].sort((a, b) => a[0] - b[0]).map(([t, ns]) => ({ s: c.tickToSec(t), need: new Set(ns.map((n) => n.midi)), bar: ns[0].bar }));
     this.hold = this.targets.length ? this.targets[0].s : null;
   }
 
@@ -206,13 +265,12 @@ export class Engine {
     const t = this.targets[0];
     if (!t) return null;
     if (!t.need.has(midi)) return { ok: false, bar: t.bar };
-    if (t.s - this.pos() > 0.35) return null; // too early to count
     t.need.delete(midi);
     if (!t.need.size) {
-      const p = this.pos();
+      // Played early or late, the music goes on from this note.
       this.targets.shift();
-      this.aSec = Math.max(p, 0);
-      this.aCtx = this.sound.now;
+      this.cur.sec = t.s;
+      this.cur.at = this.sound.now;
       this.hold = this.targets.length ? this.targets[0].s : null;
     }
     return { ok: true, bar: t.bar };
