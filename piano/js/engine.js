@@ -250,7 +250,7 @@ export class Engine {
     return o;
   }
 
-  // --- Wait mode (needs a connected piano) ---
+  // --- Wait mode (a connected piano, or the microphone) ---
   arm(fromSec) {
     const c = this.comp;
     const tk = c.secToTick(fromSec);
@@ -263,6 +263,22 @@ export class Engine {
     }
     this.targets = [...at].sort((a, b) => a[0] - b[0]).map(([t, ns]) => ({ s: c.tickToSec(t), need: new Set(ns.map((n) => n.midi)), bar: ns[0].bar }));
     this.hold = this.targets.length ? this.targets[0].s : null;
+    this.fresh = true; // finding the first note takes everyone a moment
+  }
+
+  /** The expected notes were played (or skipped): the music goes on from here, early or late. */
+  accept(skipped = false) {
+    const t = this.opts.wait && this.playing && this.targets[0];
+    if (!t) return null;
+    const now = this.sound.now;
+    const late = Math.max(0, now - (this.cur.at + (t.s - this.cur.sec) / this.cur.speed));
+    this.targets.shift();
+    this.cur.sec = t.s;
+    this.cur.at = now;
+    this.hold = this.targets.length ? this.targets[0].s : null;
+    if (!this.fresh) this.on.target?.(t.bar, late, skipped);
+    this.fresh = false;
+    return t;
   }
 
   press(midi) {
@@ -271,13 +287,7 @@ export class Engine {
     if (!t) return null;
     if (!t.need.has(midi)) return { ok: false, bar: t.bar };
     t.need.delete(midi);
-    if (!t.need.size) {
-      // Played early or late, the music goes on from this note.
-      this.targets.shift();
-      this.cur.sec = t.s;
-      this.cur.at = this.sound.now;
-      this.hold = this.targets.length ? this.targets[0].s : null;
-    }
+    if (!t.need.size) this.accept();
     return { ok: true, bar: t.bar };
   }
 }

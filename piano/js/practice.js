@@ -21,9 +21,30 @@ export function stepsFor(chunk, prev) {
 export function progressOf(songId) {
   return (state.progress[songId] ||= { chunks: {}, last: 0 });
 }
+/**
+ * How new parts of this song should start for this person: slower after parts that were often
+ * too hard, a little faster after parts that never were.
+ */
+export function pace(songId) {
+  const past = Object.values(progressOf(songId).chunks).filter((p) => p.done && p.hard != null).sort((a, b) => b.last - a.last).slice(0, 3);
+  if (past.length < 2) return 0;
+  const hard = past.reduce((s, p) => s + p.hard, 0) / past.length;
+  return hard >= 2 ? 0.2 : hard >= 1 ? 0.1 : hard === 0 && past.length === 3 ? -0.1 : 0;
+}
+/** Remember where the player had to stop and look: seconds waited, per bar, newer practice counting more. */
+export function noteWaits(songId, waits) {
+  if (!waits.size) return;
+  const slow = (progressOf(songId).slow ||= {});
+  for (const [bar, [sum, n]] of waits) slow[bar] = Math.round(((slow[bar] ?? sum / n) * 0.5 + (sum / n) * 0.5) * 100) / 100;
+  saveProgress();
+}
+/** The bars that hold this person up most, worst first. */
+export function slowBars(songId, count) {
+  return Object.entries(progressOf(songId).slow || {}).map(([b, s]) => [+b, s]).filter(([b, s]) => b < count && s >= 0.8).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([b]) => b);
+}
 export function chunkState(songId, chunk, total) {
   const p = progressOf(songId).chunks[chunk.id];
-  if (!p) return { step: 0, ease: 0, status: 'new', part: 0 };
+  if (!p) return { step: 0, ease: pace(songId), status: 'new', part: 0 };
   const done = p.done;
   const due = done && Date.now() - p.last > 3 * DAY;
   return { ...p, status: due ? 'due' : done ? 'done' : 'going', part: done ? 1 : Math.min(1, (p.step || 0) / total) };
@@ -31,9 +52,10 @@ export function chunkState(songId, chunk, total) {
 /** speed: what the player was really set to when "Too hard" was tapped. */
 export function markStep(songId, chunk, steps, result, speed = null) {
   const sp = progressOf(songId);
-  const p = (sp.chunks[chunk.id] ||= { step: 0, ease: 0 });
+  const p = (sp.chunks[chunk.id] ||= { step: 0, ease: pace(songId), hard: 0 });
   p.last = sp.last = Date.now();
   if (result === 'hard') {
+    if (p.hard != null) p.hard++;
     const plan = (steps[p.step] || steps[steps.length - 1]).speed;
     const now = Math.min(speed ?? 9, plan - (p.ease || 0));
     p.ease = Math.round((plan - Math.max(0.3, now - 0.1)) * 100) / 100;

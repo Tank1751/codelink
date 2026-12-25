@@ -2,11 +2,11 @@ import { el, icon, iconBtn, btn, sheet, toast, popSheet, dropSheets, closeSheets
 import { state, songs, meta, loadState, saveSettings, saveProgress, dayKey, exportBackup, importBackup } from './store.js';
 import { makeChunks, reasonText } from './analyze.js';
 import { applyFingering } from './fingering.js';
-import { findIssues, compile } from './model.js';
+import { findIssues, compile, barNo } from './model.js';
 import { formatSongText, parseSongText } from './text.js';
 
 import { drawPrint } from './songprint.js';
-import { nextUp, songPart, chunkState, stepsFor, speedOf } from './practice.js';
+import { nextUp, songPart, chunkState, stepsFor, speedOf, slowBars } from './practice.js';
 import { openPlayer } from './player.js';
 import { openEditor } from './editor.js';
 import { openAdd } from './add.js';
@@ -177,12 +177,17 @@ function songPage(song) {
     node.append(el('button.warn', { type: 'button', onclick: () => go(`#/edit/${song.id}?check=1`) }, el('span', el('b', `${plural(n, 'bar')} may have been read wrong`), el('small', 'Tap to compare and fix')), el('span', { html: icon('right', 20) })));
   }
   const next = nextUp(song.id, chunks);
+  const slow = slowBars(song.id, song.bars.length);
   const steps = (x) => stepsFor(x, chunks[x.n - 2]);
   const playAll = () => go(`#/play/${song.id}`);
   if (!next) node.append(el('p.muted.tight', 'You have learned every part. Now play it from start to end.'));
   node.append(el('div.row.lead', next ? btn('Practice', () => go(`#/play/${song.id}?chunk=${next.n}`), 'grow', 'play') : btn('Play all', playAll, 'grow', 'play'),
     next ? btn('Play all', playAll, 'ghost grow') : null, btn('Listen', () => go(`#/play/${song.id}?listen=1`), 'ghost grow')));
 
+  if (slow.length) {
+    node.append(el('h2.sec', 'Your slow spots'), el('p.muted.tight', 'Where the music had to wait for you longest. Tap one to loop it with the bars around it.'),
+      el('div.row.spots', slow.map((b) => btn(barNo(song, b) ? `Bar ${barNo(song, b)}` : 'Upbeat', () => go(`#/play/${song.id}?spot=${b}`), 'ghost grow'))));
+  }
   const uniq = chunks.filter((x) => !x.empty && !x.sameAs);
   const hard = uniq.filter((x) => x.level === 3).length;
   node.append(el('h2.sec', 'Practice parts'), el('p.muted.tight', `${plural(uniq.length, 'part')} to learn${hard ? `, ${hard} of them tricky` : ''}. ${chunks.some((x) => x.sameAs) ? 'Repeats are marked, so you only learn them once.' : ''}${always.length ? ` Most parts have this in common: ${reasonText(always).replace(/^./, (x) => x.toLowerCase()).replace(': ', ', ')}.` : ''}`));
