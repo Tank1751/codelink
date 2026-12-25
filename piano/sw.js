@@ -1,13 +1,13 @@
 // Keeps the whole app on the phone so it opens offline.
 // Run "npm run stamp" after changing any file: phones fetch the new version only when this name changes.
-const CACHE = 'kanade-a2bce11647';
+const CACHE = 'kanade-b92e098475';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'css/app.css', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'fonts/leland.woff2', 'fonts/figtree-latin-wght-normal.woff2', 'fonts/figtree-latin-ext-wght-normal.woff2',
   ...['add', 'analyze', 'app', 'demo', 'editor', 'engine', 'fingering', 'harmony', 'import', 'keys', 'layout', 'midi', 'model', 'omr', 'omr-glyphs', 'omr-rhythm', 'omr-worker', 'player', 'practice', 'score', 'songprint', 'sound', 'store', 'text', 'theory', 'ui'].map((n) => `js/${n}.js`),
   ...['C2', 'Fs2', 'C3', 'Fs3', 'C4', 'Fs4', 'C5', 'Fs5', 'C6', 'Fs6'].map((n) => `sounds/${n}.mp3`)];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('kanade-') && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));

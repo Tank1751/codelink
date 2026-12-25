@@ -39,6 +39,10 @@ export function back(parent = '#/') {
 let shown = null;
 addEventListener('popstate', () => { popSheet(); });
 addEventListener('hashchange', () => route());
+// A write that failed must never go unnoticed.
+addEventListener('unhandledrejection', (e) => { if (e.reason?.full) toast(e.reason.message, 4500); });
+// The app and a browser tab share the same storage: pick up what the other one saved.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadState().catch(() => {}); });
 
 const chunkCache = new Map();
 export function chunksOf(song) {
@@ -46,17 +50,17 @@ export function chunksOf(song) {
   if (!chunkCache.has(k)) chunkCache.set(k, makeChunks(song));
   return chunkCache.get(k);
 }
-export async function saveSong(song) {
+export async function saveSong(song, updated = Date.now()) {
   song.rev = (song.rev || 0) + 1;
-  song.updated = Date.now();
+  song.updated = updated;
   await songs.put(song);
   navigator.storage?.persist?.().catch(() => {});
 }
 /** Finish an imported song: fingers, id, save. */
-export async function adopt(song) {
+export async function adopt(song, updated) {
   applyFingering(song);
   song.created = Date.now();
-  await saveSong(song);
+  await saveSong(song, updated);
   return song;
 }
 
@@ -158,7 +162,7 @@ function week() {
 
 // ---- Song page --------------------------------------------------------
 function songPage(song) {
-  const { chunks } = chunksOf(song);
+  const { chunks, always } = chunksOf(song);
   const issues = findIssues(song);
   const node = el('main.page');
   const c = el('canvas.print.big');
@@ -181,7 +185,7 @@ function songPage(song) {
 
   const uniq = chunks.filter((x) => !x.empty && !x.sameAs);
   const hard = uniq.filter((x) => x.level === 3).length;
-  node.append(el('h2.sec', 'Practice parts'), el('p.muted.tight', `${plural(uniq.length, 'part')} to learn${hard ? `, ${hard} of them tricky` : ''}. ${chunks.some((x) => x.sameAs) ? 'Repeats are marked, so you only learn them once.' : ''}`));
+  node.append(el('h2.sec', 'Practice parts'), el('p.muted.tight', `${plural(uniq.length, 'part')} to learn${hard ? `, ${hard} of them tricky` : ''}. ${chunks.some((x) => x.sameAs) ? 'Repeats are marked, so you only learn them once.' : ''}${always.length ? ` Most parts have this in common: ${reasonText(always).replace(/^./, (x) => x.toLowerCase()).replace(': ', ', ')}.` : ''}`));
   const list = el('div.parts');
   for (const x of chunks) {
     if (x.section) list.append(el('h3', x.section));
@@ -221,7 +225,7 @@ function details(song) {
   const f = (label, v, attrs = {}) => { const i = el('input.field', { value: v, ...attrs }); return [i, el('label.lab', el('span', label), i)]; };
   const [t, tl] = f('Title', song.title);
   const [c, cl] = f('From / composer', song.composer || '');
-  const [b, bl] = f('Full speed (beats per minute)', song.tempo, { type: 'number', min: 20, max: 300, inputMode: 'numeric' });
+  const [b, bl] = f('Full speed (beats per minute)', song.tempo, { type: 'number', min: 20, max: 400, inputMode: 'numeric' });
   let rep = song.playRepeats !== false;
   const hasRep = song.bars.some((x) => x.repeatEnd);
   const s = sheet('Song details', [tl, cl, bl, hasRep ? toggleRow('Play repeats', 'Follow the repeat signs when playing the whole song', rep, (v) => { rep = v; }) : null,
@@ -229,7 +233,7 @@ function details(song) {
       song.title = t.value.trim() || song.title;
       song.composer = c.value.trim();
       const n = Math.round(+b.value);
-      if (!(n >= 20 && n <= 300)) { toast('Full speed must be between 20 and 300.'); b.focus(); return; }
+      if (!(n >= 20 && n <= 400)) { toast('Full speed must be between 20 and 400.'); b.focus(); return; }
       song.tempo = n;
       song.playRepeats = rep;
       await saveSong(song);
@@ -259,7 +263,18 @@ function settingsPage() {
   const set = (k) => (v) => { S[k] = v; saveSettings(); if (k === 'theme') applyTheme(); };
   const pick = el('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async () => {
     const f = pick.files[0]; if (!f) return;
-    try { const n = await importBackup(JSON.parse(await f.text())); chunkCache.clear(); applyTheme(); toast(`Restored ${plural(n, 'song')}`); route(); } catch (e) { toast(e instanceof SyntaxError ? 'That file is not a Kanade backup.' : e.message); }
+    const done = (r) => { chunkCache.clear(); applyTheme(); toast(`Restored ${plural(r.n, 'song')}`); route(); };
+    try {
+      const data = JSON.parse(await f.text());
+      const r = await importBackup(data);
+      if (!r.kept.length) done(r);
+      else {
+        let use = false;
+        const s = sheet('Which version?', [el('p.muted.tight', `${r.kept.slice(0, 5).join(', ')}${r.kept.length > 5 ? ' and more' : ''}: you changed ${r.kept.length > 1 ? 'these songs' : 'this song'} on this phone after the backup was saved.`),
+          btn('Keep what is on this phone', () => s.close(), 'wide'), btn("Use the backup's version", () => { use = true; s.close(); }, 'ghost wide')],
+        { onclose: () => settle().then(async () => done(use ? await importBackup(data, true) : r)).catch((e) => toast(e.message, 4500)) });
+      }
+    } catch (e) { toast(e instanceof SyntaxError ? 'That file is not a Kanade backup.' : e.message, 4500); }
     pick.value = '';
   } });
   const m = el('p.muted.tight');
@@ -280,12 +295,13 @@ function settingsPage() {
 
 // ---- Start ------------------------------------------------------------
 async function start() {
+  if (history.state?.sheet) history.go(-history.state.sheet); // reloaded while a sheet was open
   await loadState();
   applyTheme();
   await Promise.allSettled([document.fonts.load('40px Leland', '\uE050'), document.fonts.load('700 16px Figtree')]);
   if (!state.settings.seeded) {
     state.settings.seeded = true;
-    if (!(await songs.all()).length) await adopt({ ...parseSongText(DEMO).song, id: 'demo' });
+    if (!(await songs.all()).length) await adopt({ ...parseSongText(DEMO).song, id: 'demo' }, 1); // never newer than the one in a backup
     await saveSettings();
   }
   midi.restore();

@@ -43,8 +43,8 @@ export function openPlayer(song, params) {
 
   // --- Controls ---
   const playB = iconBtn('play', 'Play', () => toggle(), 'playb');
-  const prevB = iconBtn('prev', 'Back one note', () => step(-1));
-  const nextB = iconBtn('next', 'Forward one note', () => step(1));
+  const prevB = iconBtn('prev', 'Back one note', () => step(-1), 'step');
+  const nextB = iconBtn('next', 'Forward one note', () => step(1), 'step');
   const speedB = el('button.speed', { type: 'button', onclick: () => speedSheet() });
   speedB.setAttribute('aria-label', 'Speed');
   const handBtn = (h, label) => {

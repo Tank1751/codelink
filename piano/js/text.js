@@ -18,7 +18,7 @@ export function parseSongText(raw) {
   text = (blocks.length ? blocks.join('\n') : text.replace(/```[a-z]*\n?/gi, ''))
     .replace(/[*_]{2}|`/g, '')
     // Both hands on the line of the bar number: give each its own line.
-    .replace(/(\S)[ \t]*[:|,;-]?[ \t]+(?=(?:RH|LH|R|L|right(?: hand)?|left(?: hand)?)\s*\d?\s*:)/gi, '$1\n');
+    .split('\n').map((l) => (/^\W*(title|composer|artist)\s*[:=]/i.test(l) ? l : l.replace(/(\S)[ \t]*[:|,;-]?[ \t]+(?=(?:RH|LH|R|L|right(?: hand)?|left(?: hand)?)\s*\d?\s*:)/gi, '$1\n'))).join('\n');
   const lines = text.split('\n');
   lines.forEach((lineRaw, ln) => {
     const line = lineRaw.trim().replace(/^(?:[-*•>]|#{1,6})\s+/, '');
@@ -59,6 +59,7 @@ export function parseSongText(raw) {
       });
       return;
     }
+    if (bar && /[A-G][#b♯♭]?\d\s*\/\s*\d/i.test(line)) bar.unsure = 'Part of this bar could not be read'; // notes were lost
     if (bar) warnings.push(`Line ${ln + 1}: skipped "${line.slice(0, 40)}"`);
   });
   for (const b of song.bars) if (!b.R.length && !b.L.length) b.unsure = 'There are no notes for this bar';
@@ -87,7 +88,7 @@ function readOptions(str, bar) {
     else if (s.startsWith('time')) { const t = parseTime(s); if (t) bar.time = t; }
     else if (s.startsWith('key')) bar.key = parseKey(o.split('=')[1]);
     else if (s.startsWith('ending')) bar.ending = +/\d/.exec(s)[0];
-    else if (s.startsWith('section')) bar.section = o.split('=')[1].trim().replace(/"/g, '');
+    else if (s.startsWith('section')) bar.section = o.slice(o.indexOf('=') + 1).trim().replace(/"/g, '');
     else if (s.startsWith('clef')) bar[`clef${o[4].toUpperCase()}`] = o.split('=')[1].trim().toUpperCase();
   }
 }

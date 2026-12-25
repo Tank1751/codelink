@@ -53,3 +53,24 @@ test('an approved bar is no longer listed, also after saving', () => {
   s.bars[0].ok = true;
   assert.equal(findIssues(cleanSong(JSON.parse(JSON.stringify(s)))).length, 0);
 });
+
+test('a line with notes that cannot be read is never dropped silently', () => {
+  const s = read('time: 4/4\nbar 1\nRH (melody): C5/4 D5/4 E5/4 F5/4\nLH: C3/1');
+  assert.equal(findIssues(s).length, 1);
+});
+
+test('titles and section names keep their punctuation', () => {
+  const s = read('title: Etude for Left hand: slow\ntime: 4/4\nbar 1 section="a=b"\nR: C5/1\nL: C3/1');
+  assert.equal(s.title, 'Etude for Left hand: slow');
+  assert.equal(s.bars.length, 1);
+  assert.equal(s.bars[0].section, 'a=b');
+});
+
+test('a song with impossible values is refused', () => {
+  const s = () => JSON.parse(JSON.stringify({ id: 'x', ...read('time: 4/4\nbar 1\nR: C5/1\nL: C3/1') }));
+  assert.ok(cleanSong(s()));
+  const a = s(); a.bars[0].R[0][0].n[0].o = 1e9;
+  const b = s(); b.bars[0].R[0][0].tup = 'x';
+  assert.equal(cleanSong(a), null);
+  assert.equal(cleanSong(b), null);
+});

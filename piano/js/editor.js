@@ -27,7 +27,7 @@ export function openEditor(song, params) {
   score.maxSp = 15;
   const crop = el('div.crop', { hidden: true });
   const where = el('button.ptitle', { type: 'button', onclick: () => barSheet() });
-  const undoB = iconBtn('undo', 'Undo', () => { const u = undo.pop(); if (!u) return; song.bars = u.bars; if (crops) { crops = u.crops; delete crop.dataset.b; meta.put(`crops:${song.id}`, crops).catch(() => {}); } sel = null; refresh(true); });
+  const undoB = iconBtn('undo', 'Undo', () => { const u = undo.pop(); if (!u) return; song.bars = u.bars; if (crops && u.crops) { crops = u.crops; delete crop.dataset.b; meta.put(`crops:${song.id}`, crops).catch(() => {}); } sel = null; refresh(true); });
   const issueB = el('button.issue', { type: 'button', onclick: () => nextIssue() });
   const tools = el('div.tools');
   const node = el('main.player.editor',
@@ -39,13 +39,13 @@ export function openEditor(song, params) {
     comp = compile(song, song.bars.map((_, i) => i));
     score.setSong(comp);
     issues = findIssues(song);
-    if (save) { dirty = true; clearTimeout(refresh.t); refresh.t = setTimeout(flush, 500); }
+    if (save) { dirty = true; clearTimeout(refresh.t); refresh.t = setTimeout(flush, 0); }
     draw(); panel();
   }
   async function flush() {
     if (!dirty) return;
     dirty = false;
-    try { await saveSong(song); const now = chunksOf(song).chunks; await carryProgress(song.id, before, now); before = now; } catch (e) { console.error(e); dirty = true; toast('Could not save. The phone may be out of space.', 4500); }
+    try { await saveSong(song); const old = before; before = chunksOf(song).chunks; await carryProgress(song.id, old, before); } catch (e) { console.error(e); dirty = true; toast('Could not save. The phone may be out of space.', 4500); }
   }
   function change(fn, keepOk = false) {
     undo.push({ bars: clone(song.bars), crops: crops && [...crops] });
@@ -131,7 +131,9 @@ export function openEditor(song, params) {
   function move(d) {
     change(() => {
       const e = at(); const n = noteAt();
-      const p = pitchFromStep(stepOf(n) + d);
+      let to = stepOf(n) + d;
+      while (e.n.some((x) => x !== n && stepOf(x) === to)) to += d; // step over the other notes of the chord
+      const p = pitchFromStep(to);
       p.a = keyAcc(keyHere(), p.l);
       if (midiOf(p) < 21 || midiOf(p) > 108) return;
       if (n.tie) p.tie = true;

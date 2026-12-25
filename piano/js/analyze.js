@@ -200,13 +200,19 @@ export function makeChunks(song) {
     else seen.set(key, ch.n);
     ch.empty = !ch.R && !ch.L;
   });
+  // What is true of most parts is said once for the song, not on every part.
+  const own = chunks.filter((c) => !c.sameAs && !c.empty);
+  const tally = new Map();
+  for (const c of own) for (const r of c.reasons) tally.set(r, (tally.get(r) || 0) + 1);
+  const always = own.length > 3 ? [...tally].filter(([, n]) => n > own.length / 2).map(([r]) => r) : [];
+  for (const c of chunks) c.reasons = c.reasons.filter((r) => !always.includes(r));
   // Easy / medium / hard compares the chunks of this song with each other, within sane limits.
   const ranked = chunks.filter((c) => !c.sameAs && !c.empty).map((c) => c.score).sort((a, b) => a - b);
   const q = (f) => ranked[Math.min(ranked.length - 1, Math.floor(ranked.length * f))] ?? 1;
   const mid = Math.max(0.22, Math.min(0.42, q(0.34)));
   const top = Math.max(0.42, Math.min(0.8, q(0.7)));
   for (const c of chunks) c.level = c.score >= top ? 3 : c.score >= mid ? 2 : 1;
-  return { chunks, bars: diff };
+  return { chunks, bars: diff, always };
 }
 
 function endsCalmly(bar, info) {

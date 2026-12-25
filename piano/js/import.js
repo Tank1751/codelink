@@ -45,6 +45,7 @@ async function unzipScore(b) {
   return files[key]();
 }
 
+const okTime = ([n, d]) => n >= 1 && n <= 32 && [1, 2, 4, 8, 16, 32].includes(d);
 const TYPES = { whole: 1, half: 2, quarter: 4, eighth: 8, '16th': 16, '32nd': 32 };
 
 export function importMusicXML(xml, name = 'New song', Parser = globalThis.DOMParser) {
@@ -79,11 +80,12 @@ export function importMusicXML(xml, name = 'New song', Parser = globalThis.DOMPa
       for (const el of kids(m)) {
         switch (el.tagName) {
           case 'attributes': {
-            if (txt(el, 'divisions')) div = +txt(el, 'divisions');
+            if (+txt(el, 'divisions') > 0) div = +txt(el, 'divisions');
             const fifths = txt(el, 'fifths');
             if (fifths !== '' && li === 0) { if (first.key) { song.key = +fifths; first.key = false; } else if (+fifths !== lastKey(song, i)) bar.key = +fifths; }
             if (txt(el, 'beats') && /^\d+$/.test(txt(el, 'beats'))) {
               const t = [+txt(el, 'beats'), +txt(el, 'beat-type')];
+              if (!okTime(t)) break;
               if (li === 0) { if (first.time) { song.time = t; first.time = false; } else if (t.join() !== time.join()) bar.time = t; }
               time = t;
             }
@@ -116,7 +118,7 @@ export function importMusicXML(xml, name = 'New song', Parser = globalThis.DOMPa
           case 'forward': at += (+txt(el, 'duration') / div) * PPQ; break;
           case 'note': {
             if ($(el, 'grace') || $(el, 'cue')) break;
-            const dur = Math.round((+txt(el, 'duration') / div) * PPQ);
+            const dur = Math.min(PPQ * 32, Math.max(0, Math.round((+txt(el, 'duration') / div) * PPQ) || 0));
             const chord = !!$(el, 'chord');
             const h = hand(+(txt(el, 'staff') || 1));
             const pitch = $(el, 'pitch');
@@ -133,7 +135,7 @@ export function importMusicXML(xml, name = 'New song', Parser = globalThis.DOMPa
             const nn = +txt(el, 'normal-notes');
             const ev = type
               ? { b: type, dots: Array.from(el.getElementsByTagName('dot')).length, tup: an && nn && an !== nn ? [an, nn] : null, n: p ? [p] : [] }
-              : { ...(writeDuration(dur)[0] || { b: 1 }), n: p ? [p] : [] };
+              : { ...(writeDuration(dur)[0] || { b: dur && dur < PPQ ? 32 : 1 }), n: p ? [p] : [] };
             if (ev.base) { ev.b = ev.base; delete ev.base; }
             if ($(el, 'arpeggiate')) ev.arp = true;
             const rest = $(el, 'rest');
@@ -213,7 +215,7 @@ export function importMidi(b, name = 'New song') {
       if (status === 0xff) {
         const type = b[p++]; const len = vlq();
         if (type === 0x51 && !tempo) tempo = Math.round(60000000 / (b[p] << 16 | b[p + 1] << 8 | b[p + 2]));
-        if (type === 0x58) metres.push({ t: tick, time: [b[p], 2 ** b[p + 1]] });
+        if (type === 0x58) { const time = [b[p], 2 ** b[p + 1]]; if (okTime(time)) metres.push({ t: tick, time }); }
         if (type === 0x59 && key == null) key = b[p] << 24 >> 24;
         if (type === 0x03) trackName = new TextDecoder().decode(b.subarray(p, p + len));
         p += len;

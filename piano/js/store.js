@@ -15,7 +15,7 @@ async function tx(store, mode, fn) {
     const t = d.transaction(store, mode);
     const req = fn(t.objectStore(store));
     t.oncomplete = () => ok(req && req.result);
-    t.onerror = t.onabort = () => no(t.error);
+    t.onerror = t.onabort = () => no(mode === 'readwrite' ? Object.assign(new Error('Could not save. The phone may be out of space.'), { full: true, cause: t.error }) : t.error);
   });
 }
 export const songs = {
@@ -60,26 +60,32 @@ export async function exportBackup() {
 export function cleanSong(s) {
   if (!s || typeof s.id !== 'string' || !Array.isArray(s.bars) || !s.bars.length) return null;
   const okTime = (t) => Array.isArray(t) && t.length === 2 && t[0] > 0 && t[0] <= 32 && [1, 2, 4, 8, 16, 32].includes(t[1]);
-  const okEvent = (e) => e && [1, 2, 4, 8, 16, 32].includes(e.b) && Array.isArray(e.n) && e.n.every((p) => p && Number.isInteger(p.l) && p.l >= 0 && p.l < 7 && Number.isInteger(p.o) && Number.isInteger(p.a));
+  const okEvent = (e) => e && [1, 2, 4, 8, 16, 32].includes(e.b) && Array.isArray(e.n) && e.n.every((p) => p && Number.isInteger(p.l) && p.l >= 0 && p.l < 7 && Number.isInteger(p.o) && p.o >= 0 && p.o < 10 && Number.isInteger(p.a) && Math.abs(p.a) <= 2)
+    && (!e.dots || [1, 2, 3].includes(+e.dots)) && (e.tup == null || (Array.isArray(e.tup) && e.tup.length === 2 && e.tup.every((x) => Number.isInteger(x) && x > 0 && x < 64)));
   const okHand = (h) => Array.isArray(h) && h.every((v) => Array.isArray(v) && v.every(okEvent));
   if (!s.bars.every((b) => b && okHand(b.R) && okHand(b.L) && (b.time == null || okTime(b.time)))) return null;
   s.title = String(s.title ?? '') || 'Song';
   s.composer = typeof s.composer === 'string' ? s.composer : '';
   if (!okTime(s.time)) s.time = [4, 4];
   if (!Number.isInteger(s.key) || Math.abs(s.key) > 7) s.key = 0;
-  if (!(s.tempo >= 20 && s.tempo <= 300)) s.tempo = 100;
+  if (!(s.tempo >= 20 && s.tempo <= 400)) s.tempo = 100;
   for (const b of s.bars) for (const k of ['section', 'unsure']) if (b[k] != null) b[k] = String(b[k]);
   return s;
 }
-export async function importBackup(data) {
+export async function importBackup(data, force = false) {
   if (!data || data.kanade !== 1 || !Array.isArray(data.songs)) throw new Error('That file is not a Kanade backup.');
   const mine = new Map((await songs.all()).map((s) => [s.id, s]));
   let n = 0;
+  const kept = []; // songs where the phone's version is newer and different
   for (const raw of data.songs) {
     const s = cleanSong(raw);
     if (!s) continue;
+    const own = mine.get(s.id);
+    if (!force && (own?.updated || 0) > (s.updated || 0)) {
+      if (JSON.stringify([own.title, own.bars]) === JSON.stringify([s.title, s.bars])) n++; else kept.push(own.title);
+      continue;
+    }
     n++;
-    if ((mine.get(s.id)?.updated || 0) > (s.updated || 0)) continue; // the phone has a newer version
     await songs.put(s);
     const c = data.crops?.[s.id];
     if (Array.isArray(c)) await meta.put(`crops:${s.id}`, c.map((x) => (typeof x === 'string' && x.startsWith('data:image/') ? x : null)));
@@ -87,8 +93,9 @@ export async function importBackup(data) {
   for (const [id, p] of Object.entries(data.progress || {})) {
     if (p && typeof p.chunks === 'object' && p.chunks && (p.last || 0) >= (state.progress[id]?.last || 0)) state.progress[id] = p;
   }
+  if (['band', 'pad', 'beat'].includes(data.settings?.style)) state.settings.style = data.settings.style;
   for (const k of Object.keys(DEFAULTS)) if (typeof data.settings?.[k] === typeof DEFAULTS[k]) state.settings[k] = data.settings[k];
   for (const [k, v] of Object.entries(data.log || {})) state.log[k] = Math.max(state.log[k] || 0, +v || 0);
   await Promise.all([saveProgress(), saveSettings(), meta.put('log', state.log)]);
-  return n;
+  return { n, kept };
 }
