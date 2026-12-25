@@ -1,0 +1,877 @@
+// Reads clean, computer-printed sheet music (screenshots) into song bars, entirely on the device.
+// Every system is scaled so that one staff space is D = 20 px; symbols are then found by geometry
+// and by comparison with reference shapes, and a small search works out the rhythm.
+import { GLYPHS } from './omr-glyphs.js';
+import { solveBar } from './omr-rhythm.js';
+import { keyAcc, pitchFromStep, midiOf } from './theory.js';
+
+const D = 20;
+const H = D / 2;
+const TOP = { G: 38, F: 26 };
+
+const allShapes = {};
+for (const [name, list] of Object.entries(GLYPHS)) {
+  allShapes[name] = list.map(([w, h, ox, oy, b64]) => {
+    const raw = atob(b64);
+    const on = [];
+    const off = [];
+    for (let i = 0; i < w * h; i++) ((raw.charCodeAt(i >> 3) >> (7 - (i & 7))) & 1 ? on : off).push([i % w, (i / w) | 0]);
+    // A thinned-out copy for quick first looks.
+    const thin = (l) => l.filter((_, i) => i % 9 === 4);
+    return { w, h, ox, oy, on, off, on1: thin(on), off1: thin(off) };
+  });
+}
+
+// The shapes in use. Once the page's music font is known, only the closest two fonts stay in play.
+let shapes = allShapes;
+function useFonts(ids) {
+  if (!ids) { shapes = allShapes; return; }
+  shapes = {};
+  for (const [n, list] of Object.entries(allShapes)) shapes[n] = n === 'tup3' ? list : ids.map((i) => list[i]).filter(Boolean);
+}
+function guessFonts(L, x, y) {
+  // Compare the first treble and bass clefs with every font.
+  const scores = allShapes.gclef.map((_, i) => {
+    let v = 0;
+    for (const [name, dy] of [['gclef', 3], ['fclef', 1]]) {
+      const keep = shapes;
+      shapes = { [name]: [allShapes[name][i]] };
+      for (const s of y) v = Math.max(v, find(L, name, x, x + 2 * D, s.y + dy * D, 3).v);
+      shapes = keep;
+    }
+    return [v, i];
+  }).sort((a, b) => b[0] - a[0]);
+  return scores.slice(0, 2).map((q) => q[1]);
+}
+
+class Bitmap {
+  constructor(w, h, data) { this.w = w; this.h = h; this.d = data || new Uint8Array(w * h); }
+  at(x, y) { return x >= 0 && y >= 0 && x < this.w && y < this.h ? this.d[y * this.w + x] : 0; }
+  /** Share of dark pixels in a rectangle. */
+  fill(x0, y0, x1, y1) {
+    x0 = Math.max(0, Math.round(x0)); x1 = Math.min(this.w, Math.round(x1)); y0 = Math.max(0, Math.round(y0)); y1 = Math.min(this.h, Math.round(y1));
+    if (x1 <= x0 || y1 <= y0) return 0;
+    let s = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0, i = y * this.w + x0; x < x1; x++, i++) s += this.d[i];
+    return s / ((x1 - x0) * (y1 - y0));
+  }
+  copy() { return new Bitmap(this.w, this.h, this.d.slice()); }
+  clear(x0, y0, x1, y1) {
+    x0 = Math.max(0, Math.round(x0)); x1 = Math.min(this.w, Math.round(x1)); y0 = Math.max(0, Math.round(y0)); y1 = Math.min(this.h, Math.round(y1));
+    for (let y = y0; y < y1; y++) this.d.fill(0, y * this.w + x0, y * this.w + Math.max(x0, x1));
+  }
+}
+
+/** How well a reference shape fits when placed at (x, y): 1 is perfect. skip(y) leaves out rows. */
+function fit(bm, s, x, y, quick = false, skip = null) {
+  const { w, h, d } = bm;
+  const score = (list) => {
+    let n = 0; let c = 0;
+    for (let i = 0; i < list.length; i++) {
+      const py = y + list[i][1];
+      if (skip && skip[py]) continue;
+      const px = x + list[i][0];
+      c++;
+      if (px >= 0 && px < w && py >= 0 && py < h) n += d[py * w + px];
+    }
+    return c ? n / c : 0;
+  };
+  return score(quick ? s.on1 : s.on) - score(quick ? s.off1 : s.off) * 0.75;
+}
+/** Best match of a named symbol with its origin near (x, y): a rough scan, then a careful look at the best places. */
+function find(bm, name, x0, x1, y, dy = 2, skip = null) {
+  let best = { v: -1 };
+  x0 = Math.round(x0); y = Math.round(y);
+  for (const s of shapes[name]) {
+    const spots = [];
+    for (let ox = x0; ox <= x1; ox += 2) {
+      let v = fit(bm, s, ox + s.ox, y + s.oy, true, skip);
+      if (dy > 2) v = Math.max(v, fit(bm, s, ox + s.ox, y + s.oy - 3, true, skip), fit(bm, s, ox + s.ox, y + s.oy + 3, true, skip));
+      if (v > 0.25) spots.push([v, ox]);
+    }
+    spots.sort((a, b) => b[0] - a[0]);
+    for (const [, sx] of spots.slice(0, 3)) for (let ox = sx - 1; ox <= sx + 1; ox++) for (let oy = y - dy; oy <= y + dy; oy += dy > 2 ? 2 : 1) {
+      const v = fit(bm, s, ox + s.ox, oy + s.oy, false, skip);
+      if (v > best.v) best = { v, x: ox, y: oy, s, l: ox + s.ox, r: ox + s.ox + s.w, name };
+    }
+  }
+  return best;
+}
+/** Running totals, so the ink in any rectangle can be read off at once. */
+function totals(bm) {
+  const W = bm.w + 1;
+  const t = new Int32Array(W * (bm.h + 1));
+  for (let y = 0; y < bm.h; y++) { let r = 0; for (let x = 0; x < bm.w; x++) { r += bm.d[y * bm.w + x]; t[(y + 1) * W + x + 1] = t[y * W + x + 1] + r; } }
+  return (x0, y0, x1, y1) => {
+    x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(bm.w, x1); y1 = Math.min(bm.h, y1);
+    return x1 > x0 && y1 > y0 ? (t[y1 * W + x1] - t[y0 * W + x1] - t[y1 * W + x0] + t[y0 * W + x0]) / ((x1 - x0) * (y1 - y0)) : 0;
+  };
+}
+
+// ------------------------------------------------------------- Staves and systems
+export function findStaves(gray, w, h) {
+  const rows = [];
+  const need = w * 0.3;
+  for (let y = 0; y < h; y++) {
+    let best = 0; let bs = 0; let run = 0; let start = 0; let miss = 0;
+    for (let x = 0, i = y * w; x <= w; x++, i++) {
+      if (x < w && gray[i] < 215) { if (!run) start = x; run = x - start + 1; miss = 0; } else if (run && (++miss > 3 || x === w)) { if (run > best) { best = run; bs = start; } run = 0; miss = 0; }
+    }
+    if (best >= need) {
+      let ink = 0;
+      for (let x = bs, i = y * w + bs; x < bs + best; x++, i++) ink += 255 - gray[i];
+      rows.push({ y, x0: bs, x1: bs + best, ink: ink / best });
+    }
+  }
+  const lines = [];
+  for (const r of rows) {
+    const l = lines[lines.length - 1];
+    if (l && r.y - l.y1 <= 1) { l.y1 = r.y; l.sum += r.ink; l.m += r.ink * r.y; l.x0 = Math.min(l.x0, r.x0); l.x1 = Math.max(l.x1, r.x1); l.t++; } else lines.push({ y1: r.y, sum: r.ink, m: r.ink * r.y, x0: r.x0, x1: r.x1, t: 1 });
+  }
+  const ls = lines.map((l) => ({ y: l.m / l.sum, x0: l.x0, x1: l.x1, t: l.t })).filter((l) => l.t < h * 0.02 + 6);
+  const staves = [];
+  for (let i = 0; i + 4 < ls.length;) {
+    const g = ls.slice(i, i + 5);
+    const d = (g[4].y - g[0].y) / 4;
+    const even = g.every((l, k) => Math.abs(l.y - (g[0].y + k * d)) < Math.max(0.9, d * 0.09));
+    const same = g.every((l) => Math.abs(l.x0 - g[0].x0) < d * 3 && Math.abs(l.x1 - g[0].x1) < d * 3);
+    if (even && same && d >= 4 && d < 80 && g.every((l) => l.t < d * 0.6)) {
+      staves.push({ top: g[0].y, d, x0: Math.min(...g.map((l) => l.x0)), x1: Math.max(...g.map((l) => l.x1)) });
+      i += 5;
+    } else i++;
+  }
+  return staves;
+}
+
+function findSystems(gray, w, staves) {
+  const joined = (a, b) => {
+    const y0 = Math.ceil(a.top + 4 * a.d);
+    const y1 = Math.floor(b.top);
+    if (y1 - y0 > a.d * 22) return false;
+    for (let x = Math.max(0, Math.round(a.x0 - a.d * 0.4)); x <= a.x0 + a.d * 2; x++) {
+      let dark = 0;
+      for (let y = y0; y <= y1; y++) dark += gray[y * w + x] < 150 ? 1 : 0;
+      if (dark >= (y1 - y0 + 1) * 0.95) return true;
+    }
+    return false;
+  };
+  const systems = [];
+  for (const s of staves) {
+    const cur = systems[systems.length - 1];
+    if (cur && joined(cur[cur.length - 1], s)) cur.push(s);
+    else systems.push([s]);
+  }
+  return systems;
+}
+
+// ------------------------------------------------------------- One system
+/** Cut a system out of the page and scale it. */
+function cutSystem(gray, w, h, sys, above, below) {
+  const d = sys.reduce((s, x) => s + x.d, 0) / sys.length;
+  const k = D / d;
+  const x0 = Math.max(0, Math.floor(sys[0].x0 - 1.2 * d));
+  const x1 = Math.min(w, Math.ceil(sys[0].x1 + 0.6 * d));
+  const y0 = Math.max(0, Math.floor(above));
+  const y1 = Math.min(h, Math.ceil(below));
+  const W = Math.round((x1 - x0) * k);
+  const Hh = Math.round((y1 - y0) * k);
+  const bm = new Bitmap(W, Hh);
+  const pale = new Bitmap(W, Hh); // also keeps thin, faint strokes
+  // Area average when shrinking, linear when enlarging.
+  const box = Math.max(0, Math.floor(1 / k / 2));
+  for (let y = 0; y < Hh; y++) {
+    const sy = (y + 0.5) / k - 0.5 + y0;
+    const iy = Math.max(0, Math.min(h - 2, Math.floor(sy)));
+    const fy = Math.max(0, Math.min(1, sy - iy));
+    for (let x = 0; x < W; x++) {
+      const sx = (x + 0.5) / k - 0.5 + x0;
+      const ix = Math.max(0, Math.min(w - 2, Math.floor(sx)));
+      const fx = Math.max(0, Math.min(1, sx - ix));
+      let v;
+      if (box) {
+        let s = 0; let n = 0;
+        for (let yy = Math.max(0, iy - box); yy <= Math.min(h - 1, iy + box); yy++) for (let xx = Math.max(0, ix - box); xx <= Math.min(w - 1, ix + box); xx++) { s += gray[yy * w + xx]; n++; }
+        v = s / n;
+      } else {
+        const i = iy * w + ix;
+        v = (gray[i] * (1 - fx) + gray[i + 1] * fx) * (1 - fy) + (gray[i + w] * (1 - fx) + gray[i + w + 1] * fx) * fy;
+      }
+      bm.d[y * W + x] = v < 158 ? 1 : 0;
+      pale.d[y * W + x] = v < 205 ? 1 : 0;
+    }
+  }
+  return { bm, pale, k, x0, y0, staves: sys.map((s) => ({ y: (s.top - y0 + 0.5) * k - 0.5 })) };
+}
+
+/** Remove staff lines where nothing crosses them. */
+function eraseLines(bm, staves, xa) {
+  const out = bm.copy();
+  const { w } = bm;
+  for (const s of staves) for (let l = 0; l < 5; l++) {
+    const y = Math.round(s.y + l * D);
+    for (let x = xa; x < w; x++) {
+      let c = -1;
+      for (const o of [0, -1, 1, -2, 2]) if (bm.at(x, y + o)) { c = y + o; break; }
+      if (c < 0) continue;
+      let a = c; let b = c;
+      while (bm.at(x, a - 1) && c - a < 9) a--;
+      while (bm.at(x, b + 1) && b - c < 9) b++;
+      if (b - a + 1 <= 6) for (let yy = a; yy <= b; yy++) out.d[yy * w + x] = 0;
+    }
+  }
+  return out;
+}
+
+function findBarlines(bm, staves, xa) {
+  const y0 = Math.round(staves[0].y);
+  const last = staves[staves.length - 1];
+  const y1 = Math.round(last.y + 4 * D);
+  const cols = [];
+  for (let x = 0; x < bm.w; x++) {
+    let n = 0;
+    for (let y = y0; y <= y1; y++) n += bm.at(x, y);
+    if (n < (y1 - y0 + 1) * 0.97) continue;
+    if (staves.length === 1) {
+      // On a single staff a stem can look like a bar line: a bar line stops exactly at the outer lines.
+      if (bm.fill(x, y0 - 9, x + 1, y0 - 4) > 0.3 || bm.fill(x, y1 + 5, x + 1, y1 + 10) > 0.3) continue;
+      if (bm.fill(x - 14, y0 - 6, x - 3, y1 + 6) > 0.42 || bm.fill(x + 4, y0 - 6, x + 15, y1 + 6) > 0.42) continue;
+    }
+    cols.push(x);
+  }
+  const lines = [];
+  for (const x of cols) {
+    const l = lines[lines.length - 1];
+    if (l && x - l.x1 <= 2) l.x1 = x; else lines.push({ x0: x, x1: x });
+  }
+  const groups = [];
+  for (const l of lines) {
+    l.thick = l.x1 - l.x0 + 1 >= D * 0.33;
+    const g = groups[groups.length - 1];
+    if (g && l.x0 - g.x1 < D * 1.1) { g.x1 = l.x1; g.lines.push(l); } else groups.push({ x0: l.x0, x1: l.x1, lines: [l] });
+  }
+  const dots = (x) => {
+    let ok = 0;
+    for (const st of staves) for (const y of [1.5, 2.5]) {
+      let best = 0;
+      for (let xx = x - 5; xx <= x + 5; xx++) best = Math.max(best, bm.fill(xx - 3, st.y + y * D - 3, xx + 3, st.y + y * D + 3));
+      if (best > 0.8) ok++;
+    }
+    return ok >= staves.length * 2;
+  };
+  for (const g of groups) {
+    const thick = g.lines.some((l) => l.thick);
+    g.repeatEnd = thick && dots(g.x0 - 0.62 * D);
+    g.repeatStart = thick && dots(g.x1 + 0.62 * D);
+    g.double = !thick && g.lines.length > 1;
+    g.x = (g.x0 + g.x1) / 2;
+  }
+  return groups;
+}
+
+const SHARP_AT = { G: [0, 3, -1, 2, 5, 1, 4], F: [2, 5, 1, 4, 7, 3, 6] }; // half spaces from the top line
+const FLAT_AT = { G: [4, 1, 5, 2, 6, 3, 7], F: [6, 3, 7, 4, 8, 5, 9] };
+
+function readKey(bm, y, clef, x, min = 1) {
+  let best = { n: 0, x };
+  for (const [name, at, sign] of [['sharp', SHARP_AT[clef], 1], ['flat', FLAT_AT[clef], -1]]) {
+    let cx = x; let n = 0;
+    while (n < 7) {
+      const m = find(bm, name, cx, cx + (n ? 0.9 : 1.8) * D, y + at[n] * H, 2);
+      if (m.v < 0.55) break;
+      n++; cx = m.r - 2;
+    }
+    if (n >= min && n > Math.abs(best.n)) best = { n: n * sign, x: cx };
+  }
+  return best;
+}
+
+function readTime(bm, y, x, reach = 3) {
+  const digits = (yy) => {
+    let got = '';
+    let cx = x; let left = Infinity; let conf = 1;
+    for (let i = 0; i < 2; i++) {
+      let b = { v: 0 };
+      for (let n = 0; n < 10; n++) {
+        const m = find(bm, `t${n}`, cx - 2, cx + (i ? 0.5 : reach) * D, yy, 2);
+        if (m.v > b.v) b = { ...m, n };
+      }
+      if (b.v < 0.62) break;
+      got += b.n; cx = b.r; left = Math.min(left, b.l); conf = Math.min(conf, b.v);
+    }
+    return { got, x: cx, left, conf };
+  };
+  const a = digits(y + D);
+  const b = digits(y + 3 * D);
+  if (a.got && b.got && Math.abs(a.left - b.left) < D * 1.2 && [1, 2, 4, 8, 16].includes(+b.got) && +a.got >= 1 && +a.got <= 15) return { time: [+a.got, +b.got], x: Math.max(a.x, b.x) };
+  const c = find(bm, 'common', x, x + reach * D, y + 2 * D, 2);
+  const u = find(bm, 'cut', x, x + reach * D, y + 2 * D, 2);
+  if (Math.max(c.v, u.v) > 0.66) return u.v > c.v ? { time: [2, 2], x: u.r } : { time: [4, 4], x: c.r };
+  return null;
+}
+
+/** Vertical strokes long enough to be stems. */
+function findStems(bm, pale, bars) {
+  // Clear stems first, then the faint ones in places where no clear one was found.
+  const sure = stemRuns(bm, null, bars);
+  const out = [...sure];
+  for (const s of stemRuns(bm, pale, bars)) {
+    const o = sure.find((q) => Math.abs(q.x - s.x) < 0.7 * D && q.y0 < s.y1 && q.y1 > s.y0);
+    if (!o) out.push(s);
+    else if (Math.abs(o.x - s.x) < 4 && (s.y1 - s.y0) - (o.y1 - o.y0) > 0.4 * D) { o.y0 = Math.min(o.y0, s.y0); o.y1 = Math.max(o.y1, s.y1); }
+  }
+  return out.sort((a, b) => a.x - b.x);
+}
+function stemRuns(bm, pale, bars) {
+  const raw = [];
+  const min = 2.1 * D;
+  for (let x = 1; x < bm.w - 1; x++) {
+    let y = 0;
+    while (y < bm.h) {
+      if (!bm.d[y * bm.w + x]) { y++; continue; }
+      let e = y;
+      let weak = 0;
+      // A thin line that falls between two pixel columns is only faintly visible in each of them.
+      while (e < bm.h && (bm.d[e * bm.w + x] ? ((weak = 0), true) : pale && pale.d[e * bm.w + x] && ++weak < 1.5 * D)) e++;
+      e -= weak < 1.5 * D && e < bm.h && !bm.d[(e - 1) * bm.w + x] ? weak : 0;
+      if (e - y >= min) raw.push({ x0: x, x1: x, y0: y, y1: e - 1 });
+      y = e + 1;
+    }
+  }
+  const out = [];
+  for (const r of raw) {
+    let hit = null;
+    for (let i = out.length - 1; i >= 0 && out[i].x1 >= r.x0 - 2; i--) {
+      const o = out[i];
+      if (Math.min(o.y1, r.y1) - Math.max(o.y0, r.y0) > 0.7 * Math.min(o.y1 - o.y0, r.y1 - r.y0)) { hit = o; break; }
+    }
+    if (hit) { hit.x1 = r.x0; if (r.y1 - r.y0 > hit.y1 - hit.y0) { hit.y0 = r.y0; hit.y1 = r.y1; } } else out.push({ ...r });
+  }
+  return out.filter((s) => s.x1 - s.x0 <= 0.46 * D && !bars.some((b) => s.x1 >= b.x0 - 3 && s.x0 <= b.x1 + 3)).map((s) => ({ ...s, x: (s.x0 + s.x1) / 2, heads: [] }));
+}
+
+function findHeads(L, B, y, x0, x1, bars, limit) {
+  const cand = [];
+  const ink = totals(L);
+  // Erasing staff lines nibbles at heads that sit in a space, so those rows are not judged.
+  const skip = new Uint8Array(L.h + 80);
+  for (let l = -6; l <= 10; l++) for (let o = -3; o <= 3; o++) { const q = Math.round(y + l * D) + o; if (q >= 0) skip[q] = 1; }
+  for (let p = -11; p <= 19; p++) {
+    const cy = Math.round(y + p * H);
+    if (cy < limit[0] + 8 || cy > limit[1] - 8) continue;
+    for (let x = Math.round(x0); x < x1 - 20; x += 2) {
+      const f = ink(x + 2, cy - 6, x + 24, cy + 7);
+      if (f < 0.26) continue;
+      let best = null;
+      for (const name of ['black', 'half', 'whole']) {
+        if (name === 'black' ? f < 0.72 : f > 0.88) continue;
+        const mask = name === 'black' && p % 2 === 0 && p >= 0 && p <= 8 ? null : skip;
+        for (const sh of shapes[name]) {
+          if (fit(L, sh, x + sh.ox, cy + sh.oy, true, mask) < 0.4) continue;
+          for (let ox = x - 1; ox <= x + 1; ox++) for (let oy = cy - 2; oy <= cy + 2; oy++) {
+            const v = fit(L, sh, ox + sh.ox, oy + sh.oy, false, mask);
+            if (!best || v > best.v) best = { v, x: ox, l: ox + sh.ox, r: ox + sh.ox + sh.w, name };
+          }
+        }
+      }
+      if (!best || best.v < (best.name === 'black' ? 0.58 : best.name === 'half' ? 0.53 : 0.56)) continue;
+      cand.push({ p, x: best.x, r: best.r, cx: (best.l + best.r) / 2, cy, v: best.v, type: best.name });
+    }
+  }
+  cand.sort((a, b) => b.v - a.v);
+  const out = [];
+  for (const c of cand) {
+    if (out.some((o) => Math.abs(o.cx - c.cx) < 0.85 * D && Math.abs(o.p - c.p) < 2)) continue;
+    if (bars.some((b) => c.cx > b.x0 - 0.5 * D && c.cx < b.x1 + 0.5 * D)) continue;
+    // Beams run on past both sides of where a head would end.
+    const side = (dx) => L.fill(c.cx + dx - 2, c.cy - 5, c.cx + dx + 2, c.cy + 5);
+    if (c.type === 'black' && side(-0.92 * D) > 0.6 && side(0.92 * D) > 0.6) continue;
+    // Outside the staff every head needs its ledger lines.
+    let ok = true;
+    const ledger = (q) => {
+      const ly = y + q * H;
+      let n = 0;
+      for (const dx of [-0.82 * D, 0.82 * D]) {
+        let f = 0;
+        for (let o = -2; o <= 2; o++) f = Math.max(f, B.fill(c.cx + dx - 2, ly + o, c.cx + dx + 2, ly + o + 1));
+        if (f > 0.6) n++;
+      }
+      return n >= 1;
+    };
+    for (let q = -2; q >= c.p && ok; q -= 2) ok = ledger(q);
+    for (let q = 10; q <= c.p && ok; q += 2) ok = ledger(q);
+    if (!ok) continue;
+    out.push(c);
+  }
+  return out;
+}
+
+function components(bm, x0, y0, x1, y1) {
+  const seen = new Uint8Array(bm.w * bm.h);
+  const out = [];
+  const st = [];
+  for (let y = Math.max(0, y0 | 0); y < Math.min(bm.h, y1); y++) for (let x = Math.max(0, x0 | 0); x < Math.min(bm.w, x1); x++) {
+    const i = y * bm.w + x;
+    if (!bm.d[i] || seen[i]) continue;
+    const c = { x0: x, x1: x, y0: y, y1: y, n: 0 };
+    st.push(i); seen[i] = 1;
+    while (st.length) {
+      const j = st.pop();
+      const cx = j % bm.w; const cy = (j / bm.w) | 0;
+      c.n++;
+      if (cx < c.x0) c.x0 = cx; if (cx > c.x1) c.x1 = cx; if (cy < c.y0) c.y0 = cy; if (cy > c.y1) c.y1 = cy;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = cx + dx; const ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx >= bm.w || ny >= bm.h) continue;
+        const k = ny * bm.w + nx;
+        if (bm.d[k] && !seen[k]) { seen[k] = 1; st.push(k); }
+      }
+    }
+    c.w = c.x1 - c.x0 + 1; c.h = c.y1 - c.y0 + 1; c.cx = (c.x0 + c.x1) / 2; c.cy = (c.y0 + c.y1) / 2;
+    out.push(c);
+  }
+  return out;
+}
+
+function readStaff(B, L, pale, y, clef, bars, xStart, limit, stems) {
+  const heads = findHeads(L, B, y, xStart, B.w - 4, bars, limit);
+  const mine = [];
+  // Attach heads to stems
+  for (const h of heads) {
+    if (h.type === 'whole') continue;
+    let best = null;
+    for (const s of stems) {
+      const gap = Math.min(Math.abs(s.x - (h.cx + 0.6 * D)), Math.abs(s.x - (h.cx - 0.6 * D)));
+      if (gap > 0.34 * D || h.cy < s.y0 - 0.7 * D || h.cy > s.y1 + 0.7 * D) continue;
+      // A stem to the right normally points up, one to the left points down.
+      const right = s.x > h.cx;
+      const reach = right ? h.cy - s.y0 : s.y1 - h.cy;
+      // The other way round it is the stroke of a flat, natural or sharp.
+      if (reach < 1.6 * D) continue;
+      const score = gap - Math.min(reach, 3 * D) * 0.2;
+      if (!best || score < best.score) best = { s, score };
+    }
+    if (best) { h.stem = best.s; best.s.heads.push(h); if (!mine.includes(best.s)) mine.push(best.s); }
+  }
+  // Notes a step apart: one of the heads sits on the far side of the shared stem.
+  for (const h of heads) {
+    if (h.stem || h.type === 'whole') continue;
+    const s = mine.find((q) => Math.abs(Math.abs(q.x - h.cx) - 0.6 * D) < 0.34 * D && q.heads.some((o) => Math.abs(o.p - h.p) === 1 && (o.cx - q.x) * (h.cx - q.x) < 0));
+    if (s) { h.stem = s; s.heads.push(h); }
+  }
+  // Faint matches only count when a stem confirms them.
+  for (let i = heads.length - 1; i >= 0; i--) if (!heads[i].stem && heads[i].type !== 'whole' && heads[i].v < 0.62) heads.splice(i, 1);
+  // All heads on one stem are either filled or hollow; the odd ones out are bits of flags and beams.
+  for (const s of mine) {
+    const sum = (t) => s.heads.reduce((n, h) => n + ((h.type === 'black') === t ? h.v : 0), 0);
+    if (!sum(true) || !sum(false)) continue;
+    const black = sum(true) >= sum(false) * 0.8;
+    for (const h of s.heads.filter((q) => (q.type === 'black') !== black)) heads.splice(heads.indexOf(h), 1);
+    s.heads = s.heads.filter((q) => (q.type === 'black') === black);
+  }
+  // A stem always sticks out well past its last head. Heads at both ends mean one is really a beam or flag.
+  for (const s of mine) {
+    for (let guard = 0; guard < 3 && s.heads.length > 1; guard++) {
+      const hi = s.heads.reduce((a, b) => (b.cy < a.cy ? b : a));
+      const lo = s.heads.reduce((a, b) => (b.cy > a.cy ? b : a));
+      if (Math.max(hi.cy - s.y0, s.y1 - lo.cy) >= 1.7 * D) break;
+      const score = (h) => h.v + (h.type === 'black' ? 0.05 : 0) + (s.heads.some((o) => o !== h && Math.abs(o.p - h.p) <= 3) ? 0.1 : 0);
+      const drop = score(hi) < score(lo) ? hi : lo;
+      s.heads.splice(s.heads.indexOf(drop), 1);
+      heads.splice(heads.indexOf(drop), 1);
+    }
+  }
+  // Whole notes stand free of stems and other heads.
+  for (let i = heads.length - 1; i >= 0; i--) {
+    const h = heads[i];
+    if (h.type !== 'whole') continue;
+    const crowded = mine.some((s) => Math.abs(s.x - h.cx) < 1.5 * D && h.cy > s.y0 - D && h.cy < s.y1 + D) || heads.some((o) => o !== h && o.type !== 'whole' && Math.abs(o.cx - h.cx) < 1.6 * D && Math.abs(o.p - h.p) < 8);
+    if (h.v < 0.62 || crowded) heads.splice(i, 1);
+  }
+  const M = L.copy();
+  for (const h of heads) {
+    M.clear(h.x - 1, h.cy - H - 1, h.r + 2, h.cy + H + 2);
+    for (let q = -2; q >= h.p; q -= 2) M.clear(h.x - 0.55 * D, y + q * H - 3, h.r + 0.55 * D, y + q * H + 4);
+    for (let q = 10; q <= h.p; q += 2) M.clear(h.x - 0.55 * D, y + q * H - 3, h.r + 0.55 * D, y + q * H + 4);
+  }
+  const events = [];
+  for (const s of mine) {
+    const ys = s.heads.map((h) => h.cy);
+    const hi = Math.min(...ys); const lo = Math.max(...ys);
+    s.up = hi - s.y0 > s.y1 - lo;
+    s.tip = s.up ? s.y0 : s.y1;
+    s.room = s.up ? hi - s.y0 : s.y1 - lo;
+  }
+  mine.sort((a, b) => a.x - b.x);
+  // Beams: a dark band between two neighbouring stem tips
+  const link = (a, b) => {
+    if (a.up !== b.up || b.x - a.x > 9 * D) return false;
+    const inward = a.up ? 1 : -1;
+    let dark = 0; let n = 0;
+    for (let x = a.x + 3; x < b.x - 3; x += 2) {
+      const yy = a.tip + ((b.tip - a.tip) * (x - a.x)) / (b.x - a.x) + inward * 0.25 * D;
+      n++; dark += L.at(Math.round(x), Math.round(yy)) || L.at(Math.round(x), Math.round(yy + inward * 2)) ? 1 : 0;
+    }
+    return n > 2 && dark / n > 0.93;
+  };
+  mine.forEach((s) => { s.groups = 0; });
+  for (const dir of [true, false]) {
+    const list = mine.filter((s) => s.up === dir);
+    for (let i = 0; i + 1 < list.length; i++) if (!bars.some((b) => b.x > list[i].x && b.x < list[i + 1].x) && link(list[i], list[i + 1])) { list[i].next = list[i + 1]; list[i + 1].prev = list[i]; }
+  }
+  const levels = (s, side) => {
+    // Count beam strokes next to the stem.
+    const inward = s.up ? 1 : -1;
+    const len = Math.min(s.room - 0.55 * D, 2.6 * D);
+    let best = 0;
+    const counts = [];
+    for (const off of [0.32, 0.45]) {
+      const x = Math.round(s.x + side * off * D);
+      let run = 0; let c = 0; let gap = 0;
+      for (let i = -4; i <= len + 1; i++) {
+        const on = i <= len && L.at(x, Math.round(s.tip + inward * i));
+        if (on) { run++; gap = 0; } else if (run) { gap++; if (run >= 0.3 * D) c += Math.max(1, Math.round((run + 0.25 * D) / (0.75 * D))); run = 0; }
+      }
+      counts.push(c);
+    }
+    best = Math.min(...counts);
+    return best;
+  };
+  for (const s of mine) {
+    const half = s.heads.filter((h) => h.type === 'half').length > s.heads.length / 2;
+    let b;
+    if (s.prev || s.next) { s.level = Math.min(3, Math.max(1, s.prev ? levels(s, -1) : 0, s.next ? levels(s, 1) : 0)); b = 4 * 2 ** s.level; }
+    else {
+      b = half ? 2 : 4;
+      if (!half) {
+        const f = ['f8', 'f16'].map((n) => find(L, n + (s.up ? 'u' : 'd'), s.x - 3, s.x + 3, s.tip, 4));
+        const inward = s.up ? 1 : -1;
+        const box = (x0, x1, a, z) => { const y0 = s.tip + inward * a * D; const y1 = s.tip + inward * z * D; return L.fill(s.x + x0 * D, Math.min(y0, y1), s.x + x1 * D, Math.max(y0, y1)); };
+        const curl = box(0.15, 0.6, 0.1, 1.5) > 0.32 && box(-0.6, -0.2, 0.1, 1.5) < 0.12;
+        if (Math.max(f[0].v, f[1].v) > 0.45 || (curl && s.room > 1.8 * D)) b = f[1].v > f[0].v + 0.04 ? 16 : 8;
+      }
+    }
+    const main = s.heads.filter((h) => (s.up ? h.cx < s.x : h.cx > s.x));
+    const cx = (main.length ? main : s.heads).reduce((t, h) => t + h.cx, 0) / (main.length || s.heads.length);
+    events.push({ x: cx, b, heads: s.heads, up: s.up, stem: s });
+  }
+  for (const h of heads) {
+    if (h.stem) continue;
+    if (h.type === 'whole') {
+      const e = events.find((q) => q.whole && Math.abs(q.x - h.cx) < 0.6 * D);
+      if (e) e.heads.push(h); else events.push({ x: h.cx, b: 1, heads: [h], whole: true, up: true });
+    } else {
+      const e = events.find((q) => Math.abs(q.x - h.cx) < 0.5 * D && !q.whole && q.heads.some((z) => z.type === h.type && Math.abs(z.p - h.p) < 6));
+      if (e) e.heads.push(h); else if (h.v > 0.8) events.push({ x: h.cx, b: h.type === 'half' ? 2 : 4, heads: [h], up: true, unsure: true });
+    }
+  }
+
+  // The curl of a flag can pass for a hollow head on a stem of its own.
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (!e.stem || e.heads.some((h) => h.type === 'black')) continue;
+    if (events.some((f) => f !== e && f.stem && f.b >= 8 && !f.stem.prev && !f.stem.next && e.stem.x > f.stem.x && e.stem.x - f.stem.x < 1.4 * D)) {
+      for (const h of e.heads) heads.splice(heads.indexOf(h), 1);
+      events.splice(i, 1);
+    }
+  }
+
+  // Everything else that is left on the staff
+  for (const s of mine) {
+    M.clear(s.x0 - 1, s.y0, s.x1 + 2, s.y1 + 1);
+    if (!s.next) continue;
+    const inward = s.up ? 1 : -1;
+    const deep = Math.max(1, s.level || 1, s.next.level || 1) * 0.78 * D + 2;
+    for (let x = s.x0; x <= s.next.x1; x++) {
+      const t = s.tip + ((s.next.tip - s.tip) * (x - s.x)) / (s.next.x - s.x);
+      M.clear(x, Math.min(t - inward * 4, t + inward * deep), x + 1, Math.max(t - inward * 4, t + inward * deep) + 1);
+    }
+  }
+  const comps = components(M, xStart, limit[0], B.w, limit[1]);
+  // Dots
+  for (const c of comps) {
+    if (c.w < 0.2 * D || c.w > 0.62 * D || c.h < 0.2 * D || c.h > 0.62 * D || c.n < c.w * c.h * 0.6) continue;
+    if (bars.some((b) => Math.abs(c.cx - b.x0) < 1.1 * D || Math.abs(c.cx - b.x1) < 1.1 * D) && Math.abs(Math.abs(c.cy - y - 2 * D) - H) < 4) continue;
+    let best = null;
+    for (const e of events) for (const h of e.heads) {
+      const dx = c.x0 - h.r;
+      const dy = Math.abs(c.cy - h.cy);
+      if (dx > -2 && dx < 1.5 * D && dy < 0.72 * D && (!best || dx + dy < best.v)) best = { e, v: dx + dy, dx };
+    }
+    if (best) { c.used = true; (best.e.dotAt ||= []).push(c.x0); }
+  }
+  for (const e of events) if (e.dotAt) { e.dotAt.sort((a, b) => a - b); e.dots = e.dotAt[e.dotAt.length - 1] - e.dotAt[0] > 0.45 * D ? 2 : 1; }
+
+  // Accidentals
+  const taken = [];
+  const all = events.flatMap((e) => e.heads).sort((a, b) => a.cx - b.cx);
+  for (const h of all) {
+    let best = { v: 0 };
+    for (const name of ['flat', 'nat', 'sharp', 'dsharp']) {
+      const m = find(M, name, h.cx - 4.1 * D, h.cx - 1.25 * D, h.cy, 2);
+      if (m.v > best.v) best = m;
+    }
+    if (best.v < 0.57) continue;
+    if (all.some((o) => o !== h && Math.abs(o.p - h.p) < 2 && o.cx > best.x && o.cx < h.cx - 0.5 * D)) continue;
+    const near = all.some((o) => o !== h && Math.abs(o.cx - h.cx) < 1.4 * D); // chords may stack signs further out
+    if (!near && h.cx - best.r > 1.5 * D) continue;
+    if (taken.some((t) => Math.abs(t.x - best.x) < 0.4 * D && Math.abs(t.y - best.y) < 0.6 * D)) continue;
+    taken.push(best);
+    h.acc = { flat: -1, nat: 0, sharp: 1, dsharp: 2 }[best.name];
+  }
+  for (const t of taken) for (const c of comps) if (c.cx > t.l - 2 && c.cx < t.r + 2 && c.cy > t.y - 1.9 * D && c.cy < t.y + 1.5 * D) c.used = true;
+
+  // Rests
+  const rests = [];
+  for (const c of comps) {
+    if (c.used || c.cy < y - 1.6 * D || c.cy > y + 5.6 * D || c.x0 < xStart) continue;
+    if (c.w > 0.9 * D && c.w < 1.7 * D && c.h > 0.33 * D && c.h < 0.72 * D && c.n > c.w * c.h * 0.86) {
+      const off = ((c.cy - y) / D % 1 + 1) % 1; // below a line: whole rest; on top of a line: half rest
+      rests.push({ x: c.cx, b: off < 0.5 ? 1 : 2, heads: [], rest: true, y: c.cy });
+      c.used = true;
+      continue;
+    }
+    // A wavy line right in front of a chord is an arpeggio sign.
+    const chord = events.find((e) => { const l = Math.min(...e.heads.map((h) => h.x)); return l - c.x1 > -2 && l - c.x1 < 1.0 * D && c.y1 > Math.min(...e.heads.map((h) => h.cy)) - D && c.y0 < Math.max(...e.heads.map((h) => h.cy)) + D; });
+    const wavy = chord && c.w < 0.95 * D && c.h > 1.4 * D;
+    if (!wavy && (c.h < 1.2 * D || c.h > 3.4 * D || c.w < 0.5 * D || c.w > 1.7 * D)) continue;
+    let best = { v: 0 };
+    for (const [n, b] of [['r4', 4], ['r8', 8], ['r16', 16]]) for (const s of shapes[n]) {
+      if (Math.abs(s.h - c.h) > 0.42 * D || Math.abs(s.w - c.w) > 0.42 * D) continue;
+      for (let dx = -3; dx <= 3; dx++) for (let dy = -3; dy <= 3; dy++) { const v = fit(M, s, c.x0 + dx, c.y0 + dy); if (v > best.v) best = { v, b }; }
+    }
+    if (wavy && best.v < 0.64) { if (chord.heads.length > 1) chord.arp = true; c.used = true; continue; }
+    if (best.v > 0.5) { rests.push({ x: c.cx, b: best.b, heads: [], rest: true, y: c.cy }); c.used = true; }
+  }
+  for (const c of comps) { // dotted rests
+    if (c.used || c.w > 0.6 * D || c.h > 0.6 * D || c.w < 0.2 * D || c.n < c.w * c.h * 0.6) continue;
+    const r = rests.find((q) => c.cx - q.x > 0.4 * D && c.cx - q.x < 1.6 * D && Math.abs(c.cy - (y + 1.5 * D)) < 0.4 * D);
+    if (r) { r.dots = 1; c.used = true; }
+  }
+
+  // The "3" of a triplet
+  const threes = [];
+  for (const c of tripletZone(pale, xStart, y, limit)) {
+    if (c.h < 1.05 * D || c.h > 1.9 * D || c.w < 0.6 * D || c.w > 1.5 * D) continue;
+    if (all.some((h) => Math.abs(h.cx - c.cx) < 0.8 * D && Math.abs(h.cy - c.cy) < 0.8 * D)) continue;
+    let v = 0;
+    for (const s of shapes.tup3) {
+      const kx = s.w / c.w; const ky = s.h / c.h;
+      let a = 0; let b = 0; let n = 0; let m = 0;
+      for (let yy = 0; yy < c.h; yy++) for (let xx = 0; xx < c.w; xx++) {
+        const on = pale.at(c.x0 + xx, c.y0 + yy);
+        const t = s.grid ||= grid(s);
+        const q = t[Math.min(s.h - 1, (yy * ky) | 0) * s.w + Math.min(s.w - 1, (xx * kx) | 0)];
+        if (q) { n++; a += on; } else { m++; b += on; }
+      }
+      v = Math.max(v, a / n - (0.75 * b) / m);
+    }
+    if (v > 0.45) threes.push(c);
+  }
+
+  // Ties: thin arcs joining two heads of equal pitch
+  const arcs = comps.filter((c) => !c.used && c.w > 0.55 * D && c.h < 1.6 * D && c.n < c.w * c.h * 0.75);
+  return { events: events.concat(rests).sort((a, b) => a.x - b.x), threes, arcs };
+}
+/** Loose marks above and below the staff, where triplet numbers live. */
+function tripletZone(pale, xStart, y, limit) {
+  const up = components(pale, xStart, Math.max(limit[0], y - 6 * D), pale.w, y - 3);
+  const down = components(pale, xStart, y + 4 * D + 4, pale.w, Math.min(limit[1], y + 10 * D));
+  return up.concat(down);
+}
+function grid(s) { const g = new Uint8Array(s.w * s.h); for (const [x, y] of s.on) g[y * s.w + x] = 1; return g; }
+
+function markTies(evs, arcs) {
+  const heads = evs.flatMap((e) => e.heads.map((h) => ({ h, e }))).sort((a, b) => a.h.cx - b.h.cx);
+  for (const a of heads) {
+    const b = heads.find((q) => q.h.cx > a.h.cx + 0.8 * D && q.h.p === a.h.p);
+    if (!b) continue;
+    // Nothing else of the same stem group between, and an arc that starts and ends at these heads.
+    for (const c of arcs) {
+      if (Math.abs(c.x0 - a.h.cx) < 1.05 * D && Math.abs(c.x1 - b.h.cx) < 1.05 * D && Math.min(Math.abs(c.y0 - a.h.cy), Math.abs(c.y1 - a.h.cy)) < 1.15 * D) { a.h.tie = true; break; }
+    }
+  }
+}
+
+// ------------------------------------------------------------- A whole page
+/**
+ * gray: Uint8 brightness per pixel. ctx carries key, time and clefs over from the previous page.
+ * Returns { bars, boxes } where boxes are the bars' places on the page.
+ */
+export function readGray(gray, w, h, ctx = {}, onSystem = () => {}) {
+  useFonts(null);
+  const staves = findStaves(gray, w, h);
+  const systems = findSystems(gray, w, staves);
+  const bars = [];
+  const boxes = [];
+  ctx.key ??= 0;
+  const debug = [];
+  systems.forEach((full, si) => {
+    onSystem(si, systems.length);
+    const sys = full.length > 2 ? full.slice(-2) : full;
+    const d = sys[0].d;
+    const prev = si ? systems[si - 1] : null;
+    const next = systems[si + 1];
+    const topLimit = full.length > 2 ? full[full.length - 3].top + 5 * d : prev ? prev[prev.length - 1].top + 5 * d : 0;
+    const above = Math.max(topLimit, sys[0].top - 8 * d);
+    const bottom = sys[sys.length - 1].top + 4 * d;
+    const below = Math.min(next ? next[0].top - d : h, bottom + 8 * d);
+    const cut = cutSystem(gray, w, h, sys, above, below);
+    const { bm: B } = cut;
+    const xl = Math.round((sys[0].x0 - cut.x0) * cut.k);
+    const groups = findBarlines(cut.pale, cut.staves, xl);
+    const L = eraseLines(B, cut.staves, Math.max(0, xl - 4));
+    // Clef, key, time
+    let content = xl;
+    const clefs = [];
+    let time = null;
+    const keysSeen = [];
+    const head0 = groups.length && groups[0].x0 < xl + 2 * D ? groups[0].x1 + 1 : xl;
+    if (!ctx.fonts) ctx.fonts = guessFonts(L, head0, cut.staves);
+    useFonts(ctx.fonts);
+    cut.staves.forEach((s, k) => {
+      const g = find(L, 'gclef', head0, head0 + 2 * D, s.y + 3 * D, 3);
+      const f = find(L, 'fclef', head0, head0 + 2 * D, s.y + D, 3);
+      const isF = f.v > g.v;
+      const m = isF ? f : g;
+      const seen = m.v > 0.45;
+      clefs.push(seen ? (isF ? 'F' : 'G') : (ctx.clefs?.[k] || (k ? 'F' : 'G')));
+      let x = seen ? m.r : head0;
+      const kk = readKey(L, s.y, clefs[k], x);
+      keysSeen.push(kk);
+      x = kk.x;
+      const t = readTime(L, s.y, x);
+      if (t) { time ||= t.time; x = t.x; }
+      content = Math.max(content, x);
+    });
+    ctx.clefs = clefs;
+    // A key signature stands on every staff; a sign on only one of them belongs to a note.
+    const agree = keysSeen.every((q) => q.n === keysSeen[0].n);
+    let key = agree ? keysSeen[0].n : 0;
+    if (!agree) {
+      const small = keysSeen.reduce((m, q) => (Math.abs(q.n) < Math.abs(m.n) ? q : m));
+      if (keysSeen.every((q) => q.n * small.n > 0)) key = small.n;
+      if (!time) content = Math.max(head0 + 2.7 * D, ...(small.n ? [small.x] : []));
+    }
+    const keyChanged = key !== ctx.key && (bars.length > 0 || ctx.started);
+    ctx.key = key;
+    if (time) { ctx.timeFound = true; }
+    const timeChanged = time && ctx.time && time.join() !== ctx.time.join() && ctx.started;
+    if (time) ctx.time = time;
+    if (!ctx.started) { ctx.firstKey = key; ctx.firstTime = ctx.time || [4, 4]; }
+
+    const inner = groups.filter((g) => g.x0 > content + 0.5 * D);
+    const allLines = groups;
+    const stems = findStems(B, cut.pale, allLines);
+    const read = cut.staves.map((s, k) => {
+      // A staff owns the space up to the middle of the gap to its neighbour, plus ledger notes checked by their lines.
+      const lim = [k ? cut.staves[k - 1].y + 4.6 * D : 0, k + 1 < cut.staves.length ? cut.staves[k + 1].y - 0.6 * D : B.h];
+      return readStaff(B, L, cut.pale, s.y, clefs[k], allLines, content + 2, lim, stems.filter((q) => q.y1 > lim[0] && q.y0 < lim[1]));
+    });
+    const edges = [content, ...inner.map((g) => g.x)];
+    if (B.w - 4 - edges[edges.length - 1] > 3 * D && read.some((r) => r.events.some((e) => e.x > edges[edges.length - 1] + D))) edges.push(B.w);
+    for (let i = 0; i + 1 < edges.length; i++) {
+      const [a, z] = [edges[i], edges[i + 1]];
+      const lineL = i ? inner[i - 1] : (groups[0] && groups[0].x0 < content ? groups[0] : null);
+      const lineR = inner[i];
+      const hands = sys.length > 1 ? ['R', 'L'] : [clefs[0] === 'F' ? 'L' : 'R'];
+      const bar = { R: [], L: [] };
+      if (i === 0 && bars.length + (ctx.started ? 1 : 0) > 0) { if (keyChanged) bar.key = ctx.key; if (timeChanged) bar.time = ctx.time; }
+      const staffEvents = read.map((r) => ({
+        ev: r.events.filter((e) => e.x > a && e.x < z), threes: r.threes.filter((c) => c.cx > a && c.cx < z), arcs: r.arcs, all: r.events,
+      }));
+      if (!i) read.forEach((r) => markTies(r.events, r.arcs));
+      const res = solveBar(staffEvents.map((s) => s.ev), staffEvents.map((s) => s.threes), ctx.time || [4, 4], a, z, D);
+      hands.forEach((h, k) => {
+        const clef = clefs[k];
+        if (clef !== (h === 'R' ? 'G' : 'F')) bar[`clef${h}`] = clef;
+        const acc = new Map();
+        const pitched = new Map();
+        for (const e of staffEvents[k].ev) for (const hd of e.heads) {
+          const step = TOP[clef] - hd.p;
+          const p0 = pitchFromStep(step);
+          let al = keyAcc(ctx.key, p0.l);
+          if (acc.has(step)) al = acc.get(step);
+          if (hd.acc != null) { al = hd.acc; acc.set(step, al); }
+          const p = { l: p0.l, a: al, o: p0.o };
+          if (hd.tie) p.tie = true;
+          const m = midiOf(p);
+          if (m < 21 || m > 108) continue;
+          (pitched.get(e) || pitched.set(e, []).get(e)).push(p);
+        }
+        for (const v of res.voices[k]) {
+          bar[h].push(v.map((q) => ({ b: q.b, dots: q.dots || 0, tup: q.tup || null, ...(q.e?.arp ? { arp: true } : {}), n: q.e ? (pitched.get(q.e) || []).filter((p, pi, arr) => arr.findIndex((z2) => z2.l === p.l && z2.o === p.o) === pi).sort((s, t) => s.o * 7 + s.l - t.o * 7 - t.l) : [], ...(q.hid ? { hid: true } : {}) })));
+        }
+      });
+      if (!res.ok || res.gap) bar.unsure = 'The rhythm of this bar was hard to read';
+      else if (staffEvents.some((s) => s.ev.some((e) => e.unsure))) bar.unsure = 'A note in this bar was hard to read';
+      if (lineR?.repeatEnd) bar.repeatEnd = true;
+      if (lineL?.repeatStart) bar.repeatStart = true;
+      if (lineR?.double) bar.double = true;
+      bars.push(bar);
+      boxes.push({ x0: cut.x0 + a / cut.k - (i ? 0 : 0.3 * d), x1: cut.x0 + z / cut.k, y0: Math.max(above, sys[0].top - 4.5 * d), y1: Math.min(below, bottom + 4.5 * d) });
+      debug.push({ read: staffEvents, res });
+    }
+    ctx.started = true;
+  });
+  // Tidy up clefs: only write them where they change.
+  const cur = { R: 'G', L: 'F' };
+  for (const b of bars) for (const h of ['R', 'L']) { const c = b[`clef${h}`] || (h === 'R' ? 'G' : 'F'); if (c === (ctx[`last${h}`] || cur[h])) delete b[`clef${h}`]; else b[`clef${h}`] = c; ctx[`last${h}`] = c; }
+  return { bars, boxes, systems: systems.length, debug };
+}
+
+/** Runs the reader in the background, so the screen stays alive on slower phones. */
+function worker() {
+  let w;
+  try { w = new Worker(new URL('./omr-worker.js', import.meta.url), { type: 'module' }); } catch { return null; }
+  return {
+    read: (gray, width, height, ctx) => new Promise((ok, fail) => {
+      w.onmessage = (e) => (e.data.error ? fail(new Error(e.data.error)) : ok(e.data));
+      w.onerror = (e) => { e.preventDefault?.(); fail(new Error('worker')); };
+      w.postMessage({ gray, w: width, h: height, ctx });
+    }),
+    end: () => w.terminate(),
+  };
+}
+
+/** Reads screenshots in the browser: returns bars, a cut-out picture per bar, and key, time and tempo. */
+export async function readPages(files, progress = () => {}) {
+  let ctx = {};
+  const bars = [];
+  const crops = [];
+  let bg = worker();
+  try {
+    for (let i = 0; i < files.length; i++) {
+      progress((i + 0.15) / files.length, files.length > 1 ? `Reading page ${i + 1} of ${files.length}` : 'Reading the page');
+      const img = await createImageBitmap(files[i]).catch(() => { throw new Error('This picture could not be opened. Try taking the screenshot again.'); });
+      const s = Math.min(1, 3200 / Math.max(img.width, img.height));
+      const w = Math.round(img.width * s); const h = Math.round(img.height * s);
+      const cv = document.createElement('canvas');
+      cv.width = w; cv.height = h;
+      const c = cv.getContext('2d', { willReadFrequently: true });
+      c.fillStyle = '#fff'; c.fillRect(0, 0, w, h);
+      c.drawImage(img, 0, 0, w, h);
+      img.close?.();
+      const px = c.getImageData(0, 0, w, h).data;
+      const gray = new Uint8Array(w * h);
+      let sum = 0;
+      for (let k = 0; k < gray.length; k++) { gray[k] = (px[k * 4] * 77 + px[k * 4 + 1] * 151 + px[k * 4 + 2] * 28) >> 8; sum += gray[k]; }
+      if (sum / gray.length < 100) for (let k = 0; k < gray.length; k++) gray[k] = 255 - gray[k]; // dark mode
+      let r = null;
+      if (bg) try { r = await bg.read(gray, w, h, ctx); ctx = r.ctx; } catch (e) { if (e.message !== 'worker') throw e; bg.end(); bg = null; }
+      if (!r) { await new Promise((ok) => setTimeout(ok, 30)); r = readGray(gray, w, h, ctx); }
+      progress((i + 0.9) / files.length, `Found ${bars.length + r.bars.length} bars`);
+      bars.push(...r.bars);
+      for (const b of r.boxes) {
+        const o = document.createElement('canvas');
+        const bw = b.x1 - b.x0; const bh = b.y1 - b.y0;
+        const z = Math.min(2, 260 / bh);
+        o.width = Math.max(1, Math.round(bw * z)); o.height = Math.max(1, Math.round(bh * z));
+        const oc = o.getContext('2d');
+        oc.imageSmoothingQuality = 'high';
+        oc.drawImage(cv, b.x0, b.y0, bw, bh, 0, 0, o.width, o.height);
+        crops.push(o.toDataURL('image/webp', 0.8));
+      }
+    }
+  } finally { bg?.end(); }
+  return { bars, crops, key: ctx.firstKey ?? 0, time: ctx.firstTime || [4, 4], tempo: 100, timeFound: !!ctx.timeFound };
+}
