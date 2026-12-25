@@ -57,7 +57,7 @@ export function openPlayer(song, params) {
   const lh = handBtn('L', 'Left hand');
   const rh = handBtn('R', 'Right hand');
   const flag = (name, label, key) => {
-    const b = iconBtn(name, label, () => { if (key === 'backing') eng.setBacking(!eng.opts.backing); else eng.opts[key] = !eng.opts[key]; S[key] = eng.opts[key]; saveSettings(); sync(); toast(`${label} ${eng.opts[key] ? 'on' : 'off'}`, 1200); }, 'flag');
+    const b = iconBtn(name, label, () => { if (key === 'backing') eng.setBacking(!eng.opts.backing); else eng.opts[key] = !eng.opts[key]; S[key] = eng.opts[key]; saveSettings(); sync(); toast(`${label} ${eng.opts[key] ? 'on' : 'off'}${eng.opts.wait && eng.opts[key] ? ', but silent while the music waits for you' : ''}`, eng.opts.wait ? 2500 : 1200); }, 'flag');
     b.dataset.k = key;
     return b;
   };
@@ -121,7 +121,7 @@ export function openPlayer(song, params) {
     ratedAt = performance.now();
     const wasLearned = st.status === 'done' || st.status === 'due';
     if (wasLearned) {
-      if (result === 'ok') { markStep(song.id, chunk, steps, 'touch'); eng.pause(); partDone(); return; }
+      if (result === 'ok') { markStep(song.id, chunk, steps, 'touch'); eng.pause(); partDone(true); return; }
       setSpeed(Math.max(0.3, eng.speed - 0.1));
       toast(`Slower: ${pct(eng.speed)}`);
       return;
@@ -149,15 +149,27 @@ export function openPlayer(song, params) {
     showHint(before === stepI ? `Good. Now at ${pct(eng.speed)}` : `Next: ${s.label.toLowerCase()} at ${pct(eng.speed)}`);
     if (was) setTimeout(() => { if (!sheetOpen() && node.isConnected && !eng.playing) eng.play(); }, 900);
   }
-  function partDone() {
+  function partDone(again = false) {
     const next = nextUp(song.id, chunks);
     vibrate([15, 60, 25]);
     const c = el('canvas.print.big');
-    const s = sheet(`Part ${chunk.n} learned`, [c,
-      el('p.muted', next ? `Up next: part ${next.n}, ${barsText(next)}. ${next.reasons.length ? `Watch for: ${watch(next.reasons[0])}.` : ''}` : 'That was the last one. Play the whole song from start to end.'),
-      next ? btn('Next part', () => openPart(next), 'wide', 'play') : btn('Play the whole song', () => go(`#/play/${song.id}`), 'wide', 'play'),
+    const own = chunks.filter((x) => !x.empty && !x.sameAs);
+    const stand = (x) => chunkState(song.id, x, stepsFor(x, chunks[x.n - 2]).length);
+    const n = own.filter((x) => stand(x).part === 1).length;
+    const refresh = next && stand(next).status === 'due';
+    const s = sheet(`Part ${chunk.n} ${again ? 'refreshed' : 'learned'}`, [c,
+      el('p', el('b', n === own.length ? 'You know every part now.' : `${n} of ${own.length} parts learned`)),
+      el('p.muted', next ? `${refresh ? `Time to refresh part ${next.n}, which you learned a while ago` : `Up next: part ${next.n}`}, ${barsText(next)}. ${next.reasons.length ? `Watch for: ${watch(next.reasons[0])}.` : ''}` : 'That was the last one. Play the whole song from start to end.'),
+      next ? btn(refresh ? `Refresh part ${next.n}` : 'Next part', () => openPart(next), 'wide', 'play') : btn('Play the whole song', () => go(`#/play/${song.id}`), 'wide', 'play'),
       btn('Stop for today', () => { s.close(); settle().then(() => back(`#/song/${song.id}`)); }, 'ghost wide')]);
-    requestAnimationFrame(() => drawPrint(c, song, chunks));
+    const still = again || matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const t0 = performance.now() + 250;
+    const paint = () => { // the new part fills with colour
+      const k = still ? 1 : Math.max(0, Math.min(1, (performance.now() - t0) / 900));
+      drawPrint(c, song, chunks, { grow: { id: chunk.id, k: 1 - (1 - k) ** 3 } });
+      if (k < 1 && c.isConnected) requestAnimationFrame(paint);
+    };
+    requestAnimationFrame(paint);
   }
   const openPart = (c) => go(`#/play/${song.id}?chunk=${c.n}`, true);
 
@@ -176,6 +188,7 @@ export function openPlayer(song, params) {
     playB.setAttribute('aria-label', eng.playing ? 'Pause' : 'Play');
     speedB.textContent = pct(eng.speed);
     for (const [b, h] of [[lh, 'L'], [rh, 'R']]) { b.setAttribute('aria-pressed', String(!!eng.hands[h])); b.disabled = !hasHand[h]; }
+    node.classList.toggle('waits', eng.opts.wait);
     for (const b of [bandB, clickB, waitB]) b.setAttribute('aria-pressed', String(!!eng.opts[b.dataset.k]));
     title.replaceChildren(el('b', guided ? steps[stepI]?.label || '' : song.title),
       el('small', guided ? `Part ${chunk.n}, step ${stepI + 1}/${steps.length}${loops ? `, round ${loops + 1}` : ''}` : eng.range[0] > 0 || eng.range[1] < comp.end ? `Looping ${rangeText()}` : song.composer || 'Whole song'));
@@ -244,10 +257,10 @@ export function openPlayer(song, params) {
     saveProgress();
     const next = nextUp(song.id, chunks);
     const s = sheet('Played to the end', [
-      el('p.muted', `That was ${pct(eng.speed)} speed${eng.speed < 1 ? '. Ready for a little faster?' : eng.speed > 1 ? ', faster than the real thing. Well done.' : ', full speed. Well done.'}`),
+      el('p.muted', eng.opts.wait ? 'Every note found. Now try it without waiting, at a slow speed.' : `That was ${pct(eng.speed)} speed${eng.speed < 1 ? '. Ready for a little faster?' : eng.speed > 1 ? ', faster than the real thing. Well done.' : ', full speed. Well done.'}`),
       judged(),
       btn('Play again', () => { s.close(); settle().then(() => eng.play()); }, 'wide', 'play'),
-      eng.speed < 1 ? btn(`Try ${pct(Math.min(1, eng.speed + 0.1))}`, () => { setSpeed(Math.min(1, eng.speed + 0.1)); s.close(); settle().then(() => eng.play()); }, 'ghost wide') : null,
+      eng.opts.wait ? btn('Play without waiting', () => { s.close(); settle().then(() => setWait(false)).then(() => eng.play()); }, 'ghost wide') : eng.speed < 1 ? btn(`Try ${pct(Math.min(1, eng.speed + 0.1))}`, () => { setSpeed(Math.min(1, eng.speed + 0.1)); s.close(); settle().then(() => eng.play()); }, 'ghost wide') : null,
       next ? btn('Practice in parts', () => openPart(next), 'ghost wide') : null]);
   };
 
@@ -542,7 +555,7 @@ export function openPlayer(song, params) {
     close() {
       cancelAnimationFrame(raf);
       eng.pause();
-      if (!guided && !listen) { (S.speeds ||= {})[song.id] = eng.speed; saveSettings(); }
+      if (!guided && !listen && !params.has('spot')) { (S.speeds ||= {})[song.id] = eng.speed; saveSettings(); }
       clearInterval(listening);
       if (!/^#\/play\//.test(location.hash)) { mic.close(); waiting = false; }
       midi.listener = null;

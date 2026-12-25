@@ -3,7 +3,7 @@ import { barInfo, evTicks } from './model.js';
 import { midiOf } from './theory.js';
 import { chunkState, stepsFor } from './practice.js';
 
-export function drawPrint(canvas, song, chunks, { focus = null, head = null } = {}) {
+export function drawPrint(canvas, song, chunks, { focus = null, head = null, grow = null } = {}) {
   const r = canvas.getBoundingClientRect();
   if (!r.width) return;
   const dpr = Math.min(3, devicePixelRatio || 1);
@@ -20,7 +20,7 @@ export function drawPrint(canvas, song, chunks, { focus = null, head = null } = 
   const partOf = new Map();
   for (const c of chunks || []) {
     const st = chunkState(song.id, c, stepsFor(c, chunks[c.n - 2]).length);
-    for (let i = c.from; i <= c.to; i++) partOf.set(i, st.part);
+    for (let i = c.from; i <= c.to; i++) partOf.set(i, grow && grow.id === c.id ? st.part * grow.k : st.part);
   }
   song.bars.forEach((b, i) => {
     for (const h of ['R', 'L']) for (const vo of b[h] || []) {

@@ -191,9 +191,9 @@ export function applyFingering(song) {
   const order = song.bars.map((_, i) => i);
   const c = compile(song, order);
   const at = (src) => song.bars[src[0]][src[1]][src[2]][src[3]].n[src[4]];
-  const sigs = song.bars.map((b) => barSignature(b));
   for (const n of c.notes) { const p = at(n.src); n.fix = p.fu ? p.f : 0; }
   for (const hand of ['R', 'L']) {
+    const sigs = song.bars.map((b) => barSignature(b, [hand])); // a hand's bar comes back even when the other hand differs
     const sl = slicesFor(c.notes, hand);
     const spt = c.bars.length ? c.bars[0].spt : undefined;
     let res = solve(sl, spt);

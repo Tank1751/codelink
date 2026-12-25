@@ -6,7 +6,7 @@
 import { ticksOf, writeDuration, PPQ, WHOLE } from './theory.js';
 
 const BEAM = 260;
-const LIMIT = 6; // readings that cost more than this are shown to the user for checking
+const LIMIT = 5.5; // readings that cost more than this are shown to the user for checking
 
 export function solveBar(staves, threes, time, x0, x1, D) {
   const full = (WHOLE * time[0]) / time[1];
@@ -28,14 +28,14 @@ export function solveBar(staves, threes, time, x0, x1, D) {
   let best = null;
   if (cols.length) {
     best = search(cols, staves.length, full, x1, D);
-    if (!best || best.cost > 3.6) {
+    if (!best || best.cost > 3.6 || odd(best, full)) {
       // Perhaps a triplet whose "3" was missed.
       const alt = search(cols, staves.length, full, x1, D, true);
-      if (alt && (!best || alt.cost + 0.8 < best.cost)) best = alt;
+      if (alt && (!best || alt.cost + 0.8 < best.cost || (odd(best, full) && !odd(alt, full) && alt.cost < best.cost + 2))) best = alt;
     }
   }
   const voices = staves.map(() => []);
-  const ok = !cols.length || (!!best && best.cost < LIMIT);
+  const ok = !cols.length || (!!best && best.cost < LIMIT && !odd(best, full));
   if (cols.length && !best) best = fallback(cols, staves.length);
   let gap = false;
   if (best) {
@@ -51,14 +51,18 @@ export function solveBar(staves, threes, time, x0, x1, D) {
       if (!list.length) continue;
       const out = [];
       let at = 0;
+      // A hole in a lone voice means a symbol was missed; a missed short rest is harmless.
+      // No rest is a dotted 16th or a part of a triplet by itself: then some length is wrong.
+      const hole = (n) => { if ((single[s] && n >= PPQ) || Math.round(n) % (PPQ / 4)) gap = true; };
+      // One note floating between two holes of a second voice is a misread length as well.
+      if (!single[s] && list.length === 1 && list[0].t > 0 && list[0].t + list[0].d < full) gap = true;
       for (const p of list) {
         if (p.t > at) for (const w of writeDuration(p.t - at)) out.push({ b: w.base, dots: w.dots, tup: w.tup, ...(single[s] ? {} : { hid: true }) });
-        // A hole in a lone voice means a symbol was missed; a missed short rest is harmless.
-        if (single[s] && p.t - at >= PPQ) gap = true;
-        out.push({ b: p.q.e.b, dots: p.q.e.dots || 0, tup: p.trip ? [3, 2] : null, e: p.q.e });
+        hole(p.t - at);
+        out.push({ b: p.q.e.b, dots: p.dot ?? (p.q.e.dots || 0), tup: p.trip ? [3, 2] : null, e: p.q.e });
         at = p.t + p.d;
       }
-      if (at < full) { for (const w of writeDuration(full - at)) out.push({ b: w.base, dots: w.dots, tup: w.tup, ...(single[s] ? {} : { hid: true }) }); if (single[s] && full - at >= PPQ) gap = true; }
+      if (at < full) { for (const w of writeDuration(full - at)) out.push({ b: w.base, dots: w.dots, tup: w.tup, ...(single[s] ? {} : { hid: true }) }); hole(full - at); }
       voices[s].push(out);
     }
     // The voice that starts the bar comes first.
@@ -66,6 +70,23 @@ export function solveBar(staves, threes, time, x0, x1, D) {
   }
   for (const q of evs) if (q.whole) voices[q.s].push(writeDuration(full).map((w) => ({ b: w.base, dots: w.dots, tup: null })));
   return { ok, voices, gap, cost: best?.cost };
+}
+
+/** Of two rhythms on one staff one runs through the whole bar; two halves that just overlap, with their stems
+ * in the same direction or the second off the beat, mean something was misread. */
+function odd(r, full) {
+  const staves = [...new Set(r.put.map((p) => p.q.s))];
+  return staves.some((s) => {
+    const mine = r.put.filter((p) => p.q.s === s);
+    // Two voices are told apart by their stems.
+    if (!mine.some((a, i) => a.q.e.stem && mine.some((b, j) => j > i && b.q.e.stem && b.v !== a.v && b.q.e.up === a.q.e.up && b.t < a.t + a.d && a.t < b.t + b.d))
+      && ![0, 1].some((v) => mine.find((p) => p.v === v)?.t % PPQ)) return false;
+    return ![0, 1].some((v) => {
+      let at = 0;
+      for (const p of mine) if (p.v === v) { if (p.t !== at) return false; at = p.t + p.d; }
+      return at === full;
+    });
+  });
 }
 
 const clash = (a, b, D) => Math.abs(a.x - b.x) > 0.3 * D && !(a.up !== b.up); // two separate symbols in a row
@@ -136,9 +157,10 @@ function search(cols, nStaves, full, xEnd, D, loose = false) {
     // Triplet notes come in complete groups.
     for (let s = 0; s < nStaves; s++) for (let v = 0; v < 2; v++) {
       let run = 0;
+      let first = 0;
       for (const p of st.put) {
         if (p.q.s !== s || p.v !== v) continue;
-        if (p.trip) run += p.d; else { if (run % (PPQ / 2)) c += 4; run = 0; }
+        if (p.trip) { if (loose && run % PPQ && p.d !== first) c += 0.8; if (!(run % PPQ)) first = p.d; run += p.d; } else { if (run % (PPQ / 2)) c += 4; run = 0; }
       }
       if (run % (PPQ / 2)) c += 4;
     }
@@ -177,9 +199,12 @@ function place(list, i, st, out, full, loose) {
   }
   const q = list[i];
   const opts = [];
-  if (q.trip) opts.push([q.nom * 2 / 3, true, 0], [q.nom, false, 1.2]);
+  if (q.trip) opts.push([q.nom * 2 / 3, true, 0], [q.nom, false, 0.5]);
   else { opts.push([q.nom, false, 0]); if (loose && q.nom <= PPQ) opts.push([q.nom * 2 / 3, true, 0.9]); }
-  for (const [d, trip, extra] of opts) {
+  if (q.e.maybeDot && !q.e.dots) opts.push([q.nom * 1.5, false, 0.15, 1]);
+  // The end of a tie can look like a dot.
+  if (q.e.dots === 1 && q.e.b >= 16) opts.push([q.nom / 1.5, false, 0.4, 0]);
+  for (const [d, trip, extra, dot] of opts) {
     if (st.t + d > full + 1) continue;
     for (let v = 0; v < 2; v++) {
       const end = st.ends[q.s][v];
@@ -194,7 +219,7 @@ function place(list, i, st, out, full, loose) {
       if (d >= PPQ && !trip && st.t % (PPQ / 2)) c += 1;
       const ends = st.ends.map((e, s) => (s === q.s ? (v ? [e[0], st.t + d] : [st.t + d, e[1]]) : e));
       const dirs = st.dirs.map((e, s) => (s === q.s && !q.e.rest ? (v ? [e[0], q.e.up] : [q.e.up, e[1]]) : e));
-      place(list, i + 1, { ...st, cost: c, ends, dirs, put: [...st.put, { q, t: st.t, d, v, trip }] }, out, full, loose);
+      place(list, i + 1, { ...st, cost: c, ends, dirs, put: [...st.put, { q, t: st.t, d, v, trip, dot }] }, out, full, loose);
     }
   }
 }

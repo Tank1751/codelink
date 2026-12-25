@@ -72,7 +72,10 @@ export function carryProgress(songId, before, after) {
   const ch = state.progress[songId]?.chunks;
   if (!ch) return;
   const last = (l) => (l.length ? l[l.length - 1].to : -1);
-  if (last(before) !== last(after)) return; // bars were added or removed: the numbers no longer match
+  if (last(before) !== last(after)) { // bars were added or removed: the numbers no longer match
+    if (state.progress[songId].slow) { delete state.progress[songId].slow; return saveProgress(); }
+    return;
+  }
   let changed = false;
   for (const c of after) {
     if (ch[c.id] || c.sameAs) continue;

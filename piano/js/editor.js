@@ -78,11 +78,11 @@ export function openEditor(song, params) {
     const b = comp.bars[Math.max(0, Math.min(comp.bars.length - 1, i))];
     tick = b.t; sel = null; draw(); panel();
   }
-  function nextIssue() {
+  function nextIssue(first = false) {
     if (!issues.length) return;
     const list = [...new Set(issues.map((i) => i.bar))].sort((a, b) => a - b);
     const cur = barNow();
-    goBar(list.find((b) => b > cur) ?? list[0]);
+    goBar(list.find((b) => (first ? b >= cur : b > cur)) ?? list[0]);
   }
 
   // --- Tools ---
@@ -256,7 +256,7 @@ export function openEditor(song, params) {
     shown() {
       score.theme = readTheme();
       refresh(false);
-      if (params.get('check')) nextIssue();
+      if (params.get('check')) nextIssue(true);
       if (params.get('bar')) goBar((parseInt(params.get('bar'), 10) || 1) - 1);
       ro.observe(canvas);
       meta.get(`crops:${song.id}`).then((c) => { if (Array.isArray(c)) { crops = c; draw(); } });
