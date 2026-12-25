@@ -66,6 +66,7 @@ export class ScoreView {
       if (ox + b.x1 * this.sp < px - 60 || ox + b.x0 * this.sp > px + 60) continue;
       for (const i of b.items) {
         if (!i.head && !i.rest) continue;
+        if (ox + i.x * this.sp < this.pin) continue; // scrolled under the clef
         const dx = ox + (i.x + i.w / 2) * this.sp - px;
         const dy = this.top + i.y * this.sp - py;
         const d = Math.hypot(dx, dy * 1.15);
@@ -97,7 +98,7 @@ export class ScoreView {
     for (const off of [0, lay.topL]) for (let i = 0; i < 5; i++) ctx.fillRect(0, crisp(Y(off + i) - lw / 2), Math.min(this.w, Math.max(0, endX)), Math.max(lw, 1 / dpr));
 
     const first = Math.max(0, search(bars, (b) => X(b.x0) < left - 40) - 1);
-    this.playhead(T, Y, sp, lay); // behind the notes, so it never runs through a finger number
+    this.playhead(T, Y, sp, lay, active); // behind the notes, so it never runs through a finger number
     const inRange = (t) => !this.range || (t >= this.range[0] && t < this.range[1]);
 
     // Practice range: everything outside is veiled.
@@ -139,9 +140,14 @@ export class ScoreView {
       if (cur.ending) extra.push(`${cur.ending}.`);
       if (cur.section) extra.unshift(cur.section);
       if (extra.length) { ctx.globalAlpha = live ? 0.9 : 0.3; ctx.fillText(extra.join('  ·  '), lx, labelY); }
+      // A small clef just before the bar line, as in print.
+      if (pb) {
+        ctx.fillStyle = T.ink; ctx.globalAlpha = live ? 1 : 0.3; ctx.textAlign = 'left'; music(0.7);
+        for (const [k, off] of [['clefR', 0], ['clefL', lay.topL]]) if (pb[k] !== cb[k]) ctx.fillText(cb[k] === 'G' ? G.gClef : G.fClef, bx - 2.1 * sp, Y(off + (cb[k] === 'G' ? 3 : 1)));
+      }
       ctx.globalAlpha = 1;
 
-      for (const i of b.items) this.item(i, { X, Y, sp, tick, music, live, active, selected, bad, T });
+      for (const i of b.items) this.item(i, { X, Y, sp, tick, music, live: i.t != null ? inRange(i.t) : live, active, selected, bad, T });
     }
     // Final bar line
     if (bars.length) {
@@ -308,7 +314,7 @@ export class ScoreView {
     }
   }
 
-  playhead(T, Y, sp, lay) {
+  playhead(T, Y, sp, lay, line) {
     const { ctx } = this;
     const y0 = Math.max(0, Y(lay.minY + 0.2));
     const y1 = Math.min(this.h, Y(lay.maxY - 0.2));
@@ -316,7 +322,7 @@ export class ScoreView {
     ctx.globalAlpha = 0.07;
     ctx.fillRect(this.x0 - 0.95 * sp, y0, 1.9 * sp, y1 - y0);
     ctx.globalAlpha = 0.85;
-    ctx.fillRect(this.x0 - 0.75, y0, 1.5, y1 - y0);
+    if (line) ctx.fillRect(this.x0 - 0.75, y0, 1.5, y1 - y0);
     ctx.globalAlpha = 1;
   }
 }

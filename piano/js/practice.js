@@ -28,17 +28,39 @@ export function chunkState(songId, chunk, total) {
   const due = done && Date.now() - p.last > 3 * DAY;
   return { ...p, status: due ? 'due' : done ? 'done' : 'going', part: done ? 1 : Math.min(1, (p.step || 0) / total) };
 }
-export function markStep(songId, chunk, steps, result) {
+/** speed: what the player was really set to when "Too hard" was tapped. */
+export function markStep(songId, chunk, steps, result, speed = null) {
   const sp = progressOf(songId);
   const p = (sp.chunks[chunk.id] ||= { step: 0, ease: 0 });
   p.last = sp.last = Date.now();
-  if (result === 'hard') p.ease = Math.min(0.4, (p.ease || 0) + 0.1);
+  if (result === 'hard') {
+    const plan = (steps[p.step] || steps[steps.length - 1]).speed;
+    const now = Math.min(speed ?? 9, plan - (p.ease || 0));
+    p.ease = Math.round((plan - Math.max(0.3, now - 0.1)) * 100) / 100;
+  }
   if (result === 'ok') {
     if (p.ease > 0.01) p.ease = Math.max(0, p.ease - 0.1); // climb back to the target speed first
     else { p.step = (p.step || 0) + 1; p.ease = 0; if (p.step >= steps.length) { p.done = true; p.step = steps.length; } }
   }
   saveProgress();
   return p;
+}
+/** After an edit, parts whose bars were all learned before stay learned. */
+export function carryProgress(songId, before, after) {
+  const ch = state.progress[songId]?.chunks;
+  if (!ch) return;
+  const last = (l) => (l.length ? l[l.length - 1].to : -1);
+  if (last(before) !== last(after)) return; // bars were added or removed: the numbers no longer match
+  let changed = false;
+  for (const c of after) {
+    if (ch[c.id] || c.sameAs) continue;
+    const old = before.filter((o) => o.from <= c.to && o.to >= c.from).map((o) => [o, ch[o.id]]);
+    const same = old.length === 1 && old[0][0].from === c.from && old[0][0].to === c.to;
+    if (!old.length || !old.every(([, p]) => p && (p.done || same))) continue;
+    ch[c.id] = { ...old[0][1] };
+    changed = true;
+  }
+  if (changed) return saveProgress();
 }
 export const speedOf = (step, p) => Math.max(0.3, Math.round((step.speed - (p.ease || 0)) * 100) / 100);
 

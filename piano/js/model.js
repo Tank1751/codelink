@@ -19,7 +19,10 @@ export function barInfo(song) {
   let tempo = song.tempo || 100;
   let clefR = 'G';
   let clefL = 'F';
+  const sum = (bar) => Math.max(0, ...HANDS.flatMap((h) => (bar[h] || []).map(voiceTicks)));
+  let up = song.bars[0]?.pickup ? sum(song.bars[0]) : 0; // the upbeat a repeat goes back to
   return song.bars.map((bar, i) => {
+    if (bar.pickup) up = sum(bar);
     if (bar.key != null) key = bar.key;
     if (bar.time) time = bar.time;
     if (bar.tempo) tempo = bar.tempo;
@@ -28,7 +31,8 @@ export function barInfo(song) {
     const full = timeTicks(time);
     let longest = 0;
     for (const h of HANDS) for (const v of bar[h] || []) longest = Math.max(longest, voiceTicks(v));
-    const len = bar.pickup && longest > 0 ? Math.min(longest, full) : Math.max(full, longest);
+    const fills = up && (bar.repeatEnd || i === song.bars.length - 1 || song.bars[i + 1].pickup) && Math.abs(longest + up - full) < 2; // short, because the upbeat completes it
+    const len = (bar.pickup || fills) && longest > 0 ? Math.min(longest, full) : Math.max(full, longest);
     return { i, key, time, tempo, len, full, clefR, clefL };
   });
 }
@@ -38,10 +42,11 @@ export function findIssues(song) {
   const info = barInfo(song);
   const issues = [];
   song.bars.forEach((bar, i) => {
+    if (bar.ok) return; // looked at and approved
     for (const h of HANDS) {
       (bar[h] || []).forEach((v, vi) => {
         const got = voiceTicks(v);
-        const want = info[i].len === info[i].full || !bar.pickup ? info[i].full : info[i].len;
+        const want = Math.min(info[i].full, info[i].len);
         if (v.length && Math.abs(got - want) > 1) {
           issues.push({ bar: i, hand: h, voice: vi, got, want, text: `${h === 'R' ? 'Right' : 'Left'} hand has ${beats(got)} beats instead of ${beats(want)}` });
         }

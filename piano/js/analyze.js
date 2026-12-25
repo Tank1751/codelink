@@ -1,5 +1,5 @@
 // Finds the hard spots in a song and cuts it into short practice chunks.
-import { compile, barSignature, barInfo, barNo, evTicks } from './model.js';
+import { compile, beatTicks, barSignature, barInfo, barNo, evTicks } from './model.js';
 import { PPQ } from './theory.js';
 import { slicesFor } from './fingering.js';
 
@@ -21,18 +21,19 @@ export function analyzeBars(song) {
       const rate = inBar.length / secs; // things to play per second
       let jump = 0;
       let jumps = 0;
+      let leaps = 0; // further than five fingers reach
       for (let i = 1; i < sl.length; i++) {
         if (sl[i].t < b.t) continue;
         const mid = (s) => (Math.min(...s.notes.map((n) => n.midi)) + Math.max(...s.notes.map((n) => n.midi))) / 2;
         const gap = (sl[i].t - sl[i - 1].t) * b.spt;
         const d = Math.abs(mid(sl[i]) - mid(sl[i - 1]));
-        if (d >= 7 && gap < 1.2) { jumps++; jump = Math.max(jump, d); }
+        if (d >= 7 && gap < 1.2) { jumps++; if (d > 7) leaps++; jump = Math.max(jump, d); }
       }
       const biggest = Math.max(...inBar.map((s) => s.hold.filter((x) => !x).length));
       const reach = Math.max(...inBar.map((s) => Math.max(...s.pitches) - Math.min(...s.pitches)));
       const black = inBar.filter((s) => s.notes.some((n) => [1, 3, 6, 8, 10].includes(n.midi % 12))).length / inBar.length;
       const trip = (b.bar[h] || []).some((v) => v.some((e) => e.tup && e.n.length));
-      const off = inBar.filter((s) => (s.t - b.t) % PPQ !== 0).length;
+      const off = inBar.filter((s) => (s.t - b.t) % beatTicks(b.time) !== 0).length;
       const layered = (b.bar[h] || []).filter((v) => v.some((e) => e.n.length)).length > 1;
       let s = clamp01((rate - 0.8) / 5) * 0.42;
       s += clamp01(jumps / 3) * 0.16 + clamp01((jump - 7) / 12) * 0.08;
@@ -41,7 +42,7 @@ export function analyzeBars(song) {
       scores[h] = s;
       res.hands[h] = clamp01(s * 1.4);
       if (rate > 3.4) why.push([rate / 9, `${name}: quick notes`]);
-      if (jumps >= 2) why.push([0.3 + jump / 40, `${name}: jumps`]);
+      if (leaps >= 2) why.push([0.3 + jump / 40, `${name}: jumps`]);
       if (biggest >= 3) why.push([0.34 + biggest / 40, `${name}: ${biggest}-note chords`]);
       if (reach >= 12) why.push([0.45, `${name}: wide stretch`]);
       if (trip) why.push([0.42, 'Triplets']);
@@ -72,12 +73,30 @@ export function reasonText(reasons) {
   return [...groups].map(([a, b]) => (b.length ? `${a}: ${b.join(', ')}` : a)).join('. ');
 }
 
+/** Where to start looping a part: on its first bar, or on the short run-up that leads into it. */
+export function leadIn(comp, i) {
+  const b = comp.bars[i];
+  const p = comp.bars[i - 1];
+  const v = p && (p.bar.R || []).filter((x) => x.some((e) => e.n.length));
+  if (!v || v.length !== 1 || p.bar.repeatEnd || !(b.bar.R || []).some((x) => x[0]?.n.length)) return b.t;
+  let run = 0;
+  let k = v[0].length - 1;
+  for (; k >= 0 && v[0][k].n.length; k--) run += evTicks(v[0][k]);
+  if (k < 0 || !run || run > p.len / 2 || evTicks(v[0][k]) < beatTicks(p.time)) return b.t;
+  const bt = beatTicks(p.time);
+  return p.t + Math.floor((p.len - run + 1) / bt) * bt;
+}
+
+/** Few notes per second: calm chords suit the song better than drums. */
+export const isCalm = (comp) => new Set(comp.notes.map((n) => n.t)).size / Math.max(1, comp.tickToSec(comp.end)) < 1.6;
+
 function isSyncopated(b, h) {
+  const beat = beatTicks(b.time);
   return (b.bar[h] || []).some((v) => {
     let at = 0;
     for (const e of v) {
       const d = evTicks(e);
-      if (e.n.length && at % PPQ !== 0 && d >= PPQ) return true;
+      if (e.n.length && at % beat !== 0 && at % beat + d > beat && d >= Math.min(beat, PPQ)) return true;
       at += d;
     }
     return false;

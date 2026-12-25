@@ -30,7 +30,7 @@ export const meta = {
   del: (k) => tx('meta', 'readwrite', (s) => s.delete(k)),
 };
 
-const DEFAULTS = { theme: 'auto', names: 'c', fingers: true, backing: true, style: 'band', click: false, countIn: true, notes: 'off', landscape: true, zoom: 1 };
+const DEFAULTS = { theme: 'auto', names: 'c', fingers: true, backing: true, style: null, click: false, countIn: true, notes: 'off', landscape: true, zoom: 1 };
 export const state = { settings: { ...DEFAULTS }, progress: {}, log: {} };
 
 export async function loadState() {

@@ -78,7 +78,7 @@ export function layoutSong(comp, { beatWidth = 7, fingers = true } = {}) {
         let at = 0;
         v.forEach((e, ei) => {
           const d = evTicks(e);
-          events.push({ e, vi, ei, at, d, v, x: X(b.t + at) });
+          events.push({ h, e, vi, ei, at, d, v, x: X(b.t + at) });
           at += d;
         });
       });
@@ -153,7 +153,7 @@ export function layoutSong(comp, { beatWidth = 7, fingers = true } = {}) {
             push({ k: 'tie', x0: from.x + 0.75, x1: ev.x - 0.75, y: n.y + (from.up ? 0.75 : -0.75), dir: from.up ? 1 : -1, h, t: from.t, e: ev.end });
             ties[h].delete(m);
           }
-          if (n.p.tie) ties[h].set(m, { x: ev.x, t: ev.t, end: ev.end, up: ev.up });
+          if (n.p.tie) ties[h].set(m, { x: ev.x, t: ev.t, end: ev.end, up: layered ? ev.v !== topVoice : ev.up });
           // Fingers
           if (fingers && n.p.f && !(from && Math.abs(from.end - ev.t) < 1)) {
             const s = stacks[h].get(ev.t) || stacks[h].set(ev.t, []).get(ev.t);
@@ -224,7 +224,7 @@ function beamGroups(events, beat, b) {
     let cur = [];
     const flush = () => { if (cur.length) groups.push(cur); cur = []; };
     const fine = list.some((ev) => ev.e.b > 8 || ev.e.tup);
-    const unit = !isCompound(b.time) && b.time[1] === 4 && !fine && b.time[0] % 2 === 0 ? beat * 2 : beat;
+    const unit = !isCompound(b.time) && b.time[1] === 4 && !fine && b.time[0] % 2 === 0 ? beat * 2 : b.time[0] === 3 && b.time[1] === 8 ? beat * 3 : beat;
     for (const ev of list) {
       if (!ev.ns || ev.e.b < 8) { flush(); if (ev.ns) groups.push([ev]); continue; }
       if (cur.length) {
@@ -294,12 +294,12 @@ function drawGroup(g, off, push, edge) {
       let x0 = g[i].sx;
       let x1 = g[j].sx;
       if (i === j) { if (i > 0) x0 -= 1.1; else x1 += 1.1; }
-      push({ k: 'beam', x0: x0 - 0.06, y0b: yAt(x0) + dy, x1: x1 + 0.06, y1b: yAt(x1) + dy, up, h: null, t: g[i].t, e: g[j].end, ev: g });
+      push({ k: 'beam', x0: x0 - 0.06, y0b: yAt(x0) + dy, x1: x1 + 0.06, y1b: yAt(x1) + dy, up, h: a.h, t: g[i].t, e: g[j].end, ev: g });
       i = j + 1;
     }
   }
   function stem(ev) {
-    push({ k: 'stem', x: ev.sx, y0s: ev.up ? ev.lo : ev.hi, y1s: ev.tip, t: ev.t, e: ev.end, y0: Math.min(ev.tip, ev.hi), y1: Math.max(ev.tip, ev.lo) });
+    push({ k: 'stem', h: ev.h, x: ev.sx, y0s: ev.up ? ev.lo : ev.hi, y1s: ev.tip, t: ev.t, e: ev.end, y0: Math.min(ev.tip, ev.hi), y1: Math.max(ev.tip, ev.lo) });
   }
 }
 

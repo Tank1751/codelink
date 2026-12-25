@@ -10,10 +10,11 @@ import { stepsFor, chunkState, markStep, speedOf, nextUp, progressOf } from './p
 import { saveProgress } from './store.js';
 import { chunksOf, back, go, barsText } from './app.js';
 import { drawPrint } from './songprint.js';
-import { reasonText } from './analyze.js';
+import { reasonText, leadIn, isCalm } from './analyze.js';
 import { midi } from './midi.js';
 
 const sound = new Sound();
+const watch = (r) => { const [a, b] = r.split(': '); return (b ? `${b} (${a})` : a).toLowerCase(); };
 const pct = (v) => `${Math.round(v * 100)}%`;
 
 export function openPlayer(song, params) {
@@ -29,7 +30,7 @@ export function openPlayer(song, params) {
   const hasHand = { R: comp.notes.some((n) => n.hand === 'R'), L: comp.notes.some((n) => n.hand === 'L') };
 
   const eng = new Engine(sound);
-  Object.assign(eng.opts, { backing: S.backing, style: S.style, click: S.click, notes: listen ? 'all' : S.notes, countIn: S.countIn, loop: guided });
+  Object.assign(eng.opts, { backing: S.backing, style: S.style || (isCalm(comp) ? 'pad' : 'band'), click: S.click, notes: listen ? 'all' : S.notes, countIn: S.countIn, loop: guided });
   const canvas = el('canvas.score');
   const kcanvas = el('canvas.keys');
   const score = new ScoreView(canvas);
@@ -67,7 +68,7 @@ export function openPlayer(song, params) {
   const hardB = btn('Too hard', () => rate('hard'), 'ghost slim');
   const okB = btn('Got it', () => rate('ok'), 'slim', 'check');
   const guide = el('div.guide', { hidden: !guided }, hardB, okB);
-  const strip = el('canvas.strip', { onclick: (e) => tapStrip(e) });
+  const strip = el('canvas.strip');
   strip.setAttribute('role', 'slider');
   strip.setAttribute('aria-label', 'Position in the song');
 
@@ -99,7 +100,7 @@ export function openPlayer(song, params) {
   function applyStep(autoplay) {
     const s = steps[stepI];
     const [a, b] = rangeOf(chunk);
-    const from = s.link ? bar(chunks[chunk.n - 2].from).t : a;
+    const from = s.link ? bar(chunks[chunk.n - 2].from).t : s.hands.includes('R') ? leadIn(comp, chunk.from) : a;
     eng.pause();
     eng.setRange(from, b);
     score.range = [from, b];
@@ -123,13 +124,13 @@ export function openPlayer(song, params) {
     }
     vibrate(12);
     const before = stepI;
-    const p = markStep(song.id, chunk, steps, result);
+    const p = markStep(song.id, chunk, steps, result, eng.speed);
     st = { ...st, ...p };
     toast('', 1);
     if (result === 'hard') {
       setSpeed(speedOf(steps[stepI], p));
-      showHint(`Slower: ${pct(eng.speed)}. Take your time.`);
       const was = eng.playing;
+      if (was) toast(`Slower: ${pct(eng.speed)}. Take your time.`); else showHint(`Slower: ${pct(eng.speed)}. Take your time.`);
       eng.pause();
       eng.seek(eng.range[0]);
       if (was) eng.play();
@@ -149,7 +150,7 @@ export function openPlayer(song, params) {
     vibrate([15, 60, 25]);
     const c = el('canvas.print.big');
     const s = sheet(`Part ${chunk.n} learned`, [c,
-      el('p.muted', next ? `Up next: part ${next.n}, ${barsText(next)}. ${next.reasons.length ? `Look out for: ${reasonText(next.reasons.slice(0, 1)).toLowerCase().replace(':', ',')}.` : ''}` : 'That was the last one. Play the whole song from start to end.'),
+      el('p.muted', next ? `Up next: part ${next.n}, ${barsText(next)}. ${next.reasons.length ? `Watch for: ${watch(next.reasons[0])}.` : ''}` : 'That was the last one. Play the whole song from start to end.'),
       next ? btn('Next part', () => openPart(next), 'wide', 'play') : btn('Play the whole song', () => go(`#/play/${song.id}`), 'wide', 'play'),
       btn('Stop for today', () => { s.close(); settle().then(() => back(`#/song/${song.id}`)); }, 'ghost wide')]);
     requestAnimationFrame(() => drawPrint(c, song, chunks));
@@ -231,7 +232,7 @@ export function openPlayer(song, params) {
     saveProgress();
     const next = nextUp(song.id, chunks);
     const s = sheet('Played to the end', [
-      el('p.muted', `That was ${pct(eng.speed)} speed${eng.speed < 1 ? '. Ready for a little faster?' : ', full tempo. Well done.'}`),
+      el('p.muted', `That was ${pct(eng.speed)} speed${eng.speed < 1 ? '. Ready for a little faster?' : eng.speed > 1 ? ', faster than the real thing. Well done.' : ', full speed. Well done.'}`),
       judged(),
       btn('Play again', () => { s.close(); settle().then(() => eng.play()); }, 'wide', 'play'),
       eng.speed < 1 ? btn(`Try ${pct(Math.min(1, eng.speed + 0.1))}`, () => { setSpeed(Math.min(1, eng.speed + 0.1)); s.close(); settle().then(() => eng.play()); }, 'ghost wide') : null,
@@ -274,10 +275,24 @@ export function openPlayer(song, params) {
   canvas.addEventListener('pointerup', () => endDrag(false));
   canvas.addEventListener('pointercancel', () => endDrag(true));
 
+  let slide = null;
+  const stripTick = (e) => { const r = strip.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * comp.end; };
+  strip.addEventListener('pointerdown', (e) => { strip.setPointerCapture(e.pointerId); slide = { x: e.clientX, moved: false, was: eng.playing }; });
+  strip.addEventListener('pointermove', (e) => {
+    if (!slide || (!slide.moved && Math.abs(e.clientX - slide.x) < 6)) return;
+    if (!slide.moved) { slide.moved = true; eng.pause(); hint.hidden = true; }
+    const b = comp.bars[Math.max(0, comp.barAtTick(stripTick(e)))];
+    eng.seek(b.t);
+  });
+  strip.addEventListener('pointerup', (e) => {
+    const s = slide; slide = null;
+    if (!s) return;
+    if (!s.moved) tapStrip(e); else if (s.was) eng.play();
+  });
+  strip.addEventListener('pointercancel', () => { slide = null; });
   function tapStrip(e) {
-    const r = strip.getBoundingClientRect();
     const was = eng.playing;
-    const tk = ((e.clientX - r.left) / r.width) * comp.end;
+    const tk = stripTick(e);
     if (guided && (tk < eng.range[0] || tk >= eng.range[1])) { toast('You are practicing one part. Use "Play all" to jump around.'); return; }
     const b = comp.bars[Math.max(0, comp.barAtTick(tk))];
     eng.seek(b.t);
@@ -362,6 +377,7 @@ export function openPlayer(song, params) {
     const list = el('div.steps', steps.map((s, i) => el(`button.stepb${i === stepI ? '.on' : ''}${i < st.step ? '.did' : ''}`, { type: 'button', onclick: () => { box.close(); settle().then(() => { stepI = i; st.ease = 0; st.step = i; const p = progressOf(song.id).chunks[chunk.id]; if (p && !p.done) { p.step = i; p.ease = 0; saveProgress(); } else if (!p) { progressOf(song.id).chunks[chunk.id] = { step: i, ease: 0, last: Date.now() }; saveProgress(); } st.status = p?.done ? 'done' : 'going'; applyStep(false); }); } },
       el('b', s.label), el('small', pct(s.speed)), i < st.step ? el('span', { html: icon('check', 18) }) : null)));
     const box = sheet(`Part ${chunk.n}, ${barsText(chunk)}`, [el('p.muted.tight', chunk.reasons.length ? `${reasonText(chunk.reasons)}.` : 'Nothing tricky in this part.'), list]);
+    list.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
   }
 
   // --- Connected piano ---

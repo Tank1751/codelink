@@ -152,7 +152,7 @@ function week() {
   const total = days.reduce((s, d) => s + d[1], 0);
   if (!total) return [];
   const max = Math.max(600, ...days.map((d) => d[1]));
-  return [el('section.week', el('div', el('b', `${today} min`), el('small', 'today')),
+  return [el('section.week', el('div', el('b', today || !days[6][1] ? `${today} min` : 'Under 1 min'), el('small', 'today')),
     el('div.days', days.map(([d, s]) => el('span', { title: `${Math.round(s / 60)} min` }, el('i', { style: `height:${s ? Math.max(8, (s / max) * 100) : 0}%` }), el('small', 'SMTWTFS'[d.getDay()])))))];
 }
 
@@ -166,7 +166,7 @@ function songPage(song) {
   const mins = Math.floor(comp.endSec / 60);
   const secs = String(Math.round(comp.endSec % 60)).padStart(2, '0');
   node.append(topbar(song.title, '#/', iconBtn('dots', 'Song options', () => songMenu(song))));
-  node.append(el('p.meta', [song.composer, keyText(song.key), song.time.join('/'), `${song.tempo} bpm`, `${mins}:${secs}`].filter(Boolean).join('  ·  ')));
+  node.append(el('p.meta', [song.composer, keyText(song.key), song.time.join('/'), `${song.tempo} bpm`, `${mins}:${secs}`].filter(Boolean).map((x) => el('span', x))));
   node.append(c);
   if (issues.length) {
     const n = new Set(issues.map((i) => i.bar)).size;
@@ -190,7 +190,7 @@ function songPage(song) {
     const label = st.status === 'done' ? 'Learned' : st.status === 'due' ? 'Refresh' : st.status === 'going' ? `Step ${Math.min(st.step + 1, steps(x).length)} of ${steps(x).length}` : '';
     list.append(el(`button.part${x === next ? '.is-next' : ''}${x.sameAs ? '.same' : ''}`, { type: 'button', onclick: () => go(`#/play/${song.id}?chunk=${x.sameAs || x.n}`) },
       el('span.num', String(x.n)),
-      el('span.part-t', el('b', cap(barsText(x))), el('small', x.sameAs ? `Same as part ${x.sameAs}` : x.reasons.length ? reasonText(x.reasons) : ['', 'Nothing tricky here', 'A little busier', 'A lot going on'][x.level])),
+      el('span.part-t', el('b', cap(barsText(x))), el('small', x.sameAs ? `Same as part ${x.sameAs}` : x.reasons.length ? reasonText(x.reasons) : ['', 'Nothing tricky here', 'A bit more to play', 'A lot to play'][x.level])),
       el('span.part-r', label ? el(`small.st.${st.status}`, label) : null, x.sameAs ? null : level(x.level))));
   }
   node.append(list);
@@ -229,7 +229,8 @@ function details(song) {
       song.title = t.value.trim() || song.title;
       song.composer = c.value.trim();
       const n = Math.round(+b.value);
-      if (n >= 20 && n <= 300) song.tempo = n;
+      if (!(n >= 20 && n <= 300)) { toast('Full speed must be between 20 and 300.'); b.focus(); return; }
+      song.tempo = n;
       song.playRepeats = rep;
       await saveSong(song);
       s.close(); settle().then(route);
@@ -258,7 +259,7 @@ function settingsPage() {
   const set = (k) => (v) => { S[k] = v; saveSettings(); if (k === 'theme') applyTheme(); };
   const pick = el('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async () => {
     const f = pick.files[0]; if (!f) return;
-    try { const n = await importBackup(JSON.parse(await f.text())); chunkCache.clear(); toast(`Restored ${plural(n, 'song')}`); } catch (e) { toast(e instanceof SyntaxError ? 'That file is not a Kanade backup.' : e.message); }
+    try { const n = await importBackup(JSON.parse(await f.text())); chunkCache.clear(); applyTheme(); toast(`Restored ${plural(n, 'song')}`); route(); } catch (e) { toast(e instanceof SyntaxError ? 'That file is not a Kanade backup.' : e.message); }
     pick.value = '';
   } });
   const m = el('p.muted.tight');

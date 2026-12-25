@@ -16,7 +16,7 @@ const WHITE = [0, 0.5, 1, 1.5, 2, 3, 3.5, 4, 4.5, 5, 5.5, 6];
 const whitePos = (m) => Math.floor(m / 12) * 7 + WHITE[((m % 12) + 12) % 12];
 
 function pairCost(f1, m1, f2, m2) {
-  if (f1 === f2) return m1 === m2 ? 0 : 14;
+  if (f1 === f2) return m1 === m2 ? 0 : 18;
   let d = m2 - m1;
   let a = f1;
   let b = f2;
@@ -28,7 +28,7 @@ function pairCost(f1, m1, f2, m2) {
   if (d > s[4]) c += 2 * (d - s[4]);
   if (d < s[2]) c += s[2] - d;
   if (d > s[3]) c += d - s[3];
-  if (d < 0 && a === 1) c += 1.5; // thumb passing under
+  if (d < 0 && a === 1) c += 4.5 + (isBlack(f1 === 1 ? m1 : m2) ? 4 : 0); // thumb passing under
   return c;
 }
 
@@ -36,7 +36,7 @@ function pairCost(f1, m1, f2, m2) {
 function shapeCost(pitches, fingers) {
   let c = 0;
   for (let i = 0; i < pitches.length; i++) {
-    if (fingers[i] === 1 && isBlackR(pitches[i])) c += pitches.length === 1 ? 3 : pitches.length === 2 ? 2 : 0.4;
+    if (fingers[i] === 1 && isBlackR(pitches[i])) c += pitches.length === 1 ? 6 : pitches.length === 2 ? 2 : 0.4;
     if (fingers[i] === 4) c += pitches.length === 3 && i === 2 ? 1.1 : 0.6;
     if (fingers[i] === 5 && pitches.length === 1) c += 0.4;
     for (let j = i + 1; j < pitches.length; j++) {
@@ -51,6 +51,7 @@ function shapeCost(pitches, fingers) {
       if (d >= 12 && fingers[j] === 4) c += 3; // octaves belong to 1 and 5
     }
   }
+  if (pitches.length === 2 && pitches[1] - pitches[0] >= 7 && fingers[1] - fingers[0] < 4) c += 2.5;
   if (pitches.length === 3 && pitches[2] - pitches[0] >= 7 && fingers[2] !== 5) c += 1.2;
   if (pitches.length >= 3) c *= 2; // block chords want their standard shape
   return c;
@@ -140,8 +141,8 @@ function moveCost(p, q, s, o, ease) {
   if (single) {
     const d = Math.abs(s.pitches[0] - p.pitches[0]);
     const pc = pairCost(q.f[0], p.pitches[0], o.f[0], s.pitches[0]);
-    c += (d > 12 ? Math.min(pc, 10) * 0.4 : pc) * ease;
-    if (o.f[0] === 1 && isBlack(s.pitches[0]) && !isBlack(p.pitches[0])) c += 1;
+    c += (d > 12 ? Math.min(pc, 10) * 0.4 : ease < 0.5 ? Math.min(pc, 8) : pc) * ease;
+    if (o.f[0] === 1 && isBlack(s.pitches[0]) && !isBlack(p.pitches[0])) c += 2;
   } else {
     // Chord to chord the whole hand resets; chord to melody note keeps its shape.
     const travel = Math.min(p.pitches.length, s.pitches.length) === 1 ? 0.35 : 0.08;
@@ -150,7 +151,7 @@ function moveCost(p, q, s, o, ease) {
       for (let j = 0; j < p.pitches.length; j++) {
         const d = Math.abs(p.pitches[j] - s.pitches[i]);
         if (d === 0) continue;
-        if (q.f[j] === o.f[i]) c += 1.2 * ease;
+        if (q.f[j] === o.f[i]) c += (d <= 2 && travel > 0.1 ? 4 : 1.2) * ease;
         else if (d <= 9) c += Math.min(8, pairCost(q.f[j], p.pitches[j], o.f[i], s.pitches[i])) * travel * ease;
       }
     }

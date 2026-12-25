@@ -68,7 +68,15 @@ export async function openAdd(params) {
     }
   }
 
-  async function finish(song, crops, scanned, found = {}) {
+  async function finish(song, crops, scanned, found = {}, sure = false) {
+    if (target && !sure) {
+      const bad = new Set(findIssues(song).map((i) => i.bar)).size;
+      const s = sheet(`Found ${plural(song.bars.length, 'bar')}`, [
+        el('p.muted.tight', `${bad ? `${plural(bad, 'bar')} may have mistakes. ` : ''}They go to the end of "${target.title}".`),
+        btn(`Add ${plural(song.bars.length, 'bar')}`, async () => { s.close(); await settle(); await finish(song, crops, scanned, found, true).catch((e) => toast(e.message, 4500)); }, 'wide', 'check'),
+        btn('Cancel', () => s.close(), 'ghost wide')]);
+      return;
+    }
     if (target) {
       const offset = target.bars.length;
       if (song.bars[0] && song.key !== lastOf(target, 'key')) song.bars[0].key = song.key;

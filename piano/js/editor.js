@@ -7,7 +7,8 @@ import { stepOf, midiOf, keyAcc, pitchFromStep, letterName } from './theory.js';
 import { parseVoice, formatVoice } from './text.js';
 import { Sound } from './sound.js';
 import { meta } from './store.js';
-import { saveSong, back } from './app.js';
+import { saveSong, back, chunksOf } from './app.js';
+import { carryProgress } from './practice.js';
 
 const sound = new Sound();
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -19,6 +20,7 @@ export function openEditor(song, params) {
   const undo = [];
   let crops = null;
   let dirty = false;
+  let before = chunksOf(song).chunks;
 
   const canvas = el('canvas.score');
   const score = new ScoreView(canvas);
@@ -43,16 +45,18 @@ export function openEditor(song, params) {
   async function flush() {
     if (!dirty) return;
     dirty = false;
-    try { await saveSong(song); } catch (e) { console.error(e); dirty = true; toast('Could not save. The phone may be out of space.', 4500); }
+    try { await saveSong(song); const now = chunksOf(song).chunks; await carryProgress(song.id, before, now); before = now; } catch (e) { console.error(e); dirty = true; toast('Could not save. The phone may be out of space.', 4500); }
   }
-  function change(fn) {
+  function change(fn, keepOk = false) {
     undo.push({ bars: clone(song.bars), crops: crops && [...crops] });
     if (undo.length > 40) undo.shift();
+    if (!keepOk) approved(false);
     fn();
     applyFingering(song);
     refresh(true);
   }
   const name = (i) => (barNo(song, i) ? `Bar ${barNo(song, i)}` : 'Upbeat');
+  const approved = (v) => { if (!v) delete song.bars[barNow()]?.ok; };
   const barNow = () => (sel ? sel[0] : Math.max(0, Math.min(song.bars.length - 1, comp.barAtTick(tick + 1))));
   const at = () => sel && song.bars[sel[0]]?.[sel[1]]?.[sel[2]]?.[sel[3]];
   const noteAt = () => { const e = at(); return e && sel[4] >= 0 ? e.n[sel[4]] : null; };
@@ -88,8 +92,8 @@ export function openEditor(song, params) {
     if (!e) {
       const b = barNow();
       tools.replaceChildren(el('div.trow',
-        iconBtn('back', 'Previous bar', () => goBar(barNow() - 1)), btn('Hear bar', () => hear(barNow()), 'ghost slim', 'play'), btn('Edit as text', () => barSheet(), 'ghost slim', 'text'),
-        song.bars[b].unsure ? btn('Looks right', () => change(() => { delete song.bars[b].unsure; }), 'ghost slim', 'check') : null,
+        iconBtn('back', 'Previous bar', () => goBar(barNow() - 1)), btn('Hear it', () => hear(barNow()), 'ghost slim'), btn('As text', () => barSheet(), 'ghost slim'),
+        issues.some((i) => i.bar === b) ? btn('Looks right', () => change(() => { delete song.bars[b].unsure; song.bars[b].ok = true; }, true), 'ghost slim') : null,
         iconBtn('right', 'Next bar', () => goBar(barNow() + 1))));
       return;
     }
@@ -98,15 +102,17 @@ export function openEditor(song, params) {
     if (n) {
       rows.push(el('div.trow', el('span.tl', `${letterName(n)}${n.o}`),
         small(icon('up', 20), () => move(1), false, 'Higher'), small(icon('down', 20), () => move(-1), false, 'Lower'),
-        el('span.gap'), ...[[-1, '♭', 'Flat'], [0, '♮', 'Natural'], [1, '♯', 'Sharp']].map(([a, s, l]) => small(s, () => change(() => { noteAt().a = a; ping(); }), n.a === a, l)),
-        el('span.gap'), small(icon('plus', 20), addNote, false, 'Add a note above'), small(icon('trash', 20), remove, false, 'Delete note')));
-      rows.push(el('div.trow', el('span.tl', 'Finger'), ...[1, 2, 3, 4, 5].map((f) => small(String(f), () => change(() => { const x = noteAt(); x.f = f; x.fu = true; }), n.f === f, `Finger ${f}`)),
-        n.fu ? small('Auto', () => change(() => { delete noteAt().fu; }), false, 'Suggest a finger') : null, el('span.gap'), small('Tie', () => change(() => { const x = noteAt(); if (x.tie) delete x.tie; else x.tie = true; }), n.tie, 'Tie to the next note')));
-    } else rows.push(el('div.trow', el('span.tl', e.hid ? 'Gap' : 'Rest'), btn('Make it a note', () => change(() => { const ev = at(); delete ev.hid; ev.n = [nearPitch()]; sel[4] = 0; }), 'ghost slim'), btn('Remove', remove, 'ghost slim')));
+        el('span.gap'), ...[[-1, '♭', 'Flat'], [0, '♮', 'Natural'], [1, '♯', 'Sharp']].map(([a, s, l]) => small(s, () => change(() => { noteAt().a = a; ping(); }), n.a === a, l))));
+      const auto = small('Auto', () => change(() => { delete noteAt().fu; }), false, 'Suggest a finger');
+      auto.disabled = !n.fu;
+      rows.push(el('div.trow', el('span.tl', 'Finger'), ...[1, 2, 3, 4, 5].map((f) => small(String(f), () => change(() => { const x = noteAt(); x.f = f; x.fu = true; }), n.f === f, `Finger ${f}`)), auto));
+    } else rows.push(el('div.trow', el('span.tl', e.hid ? 'Gap' : 'Rest'), btn('Make it a note', () => change(() => { const ev = at(); delete ev.hid; ev.n = [nearPitch()]; sel[4] = 0; }), 'ghost slim')));
     rows.push(el('div.trow', el('span.tl', 'Length'),
-      ...[[1, '1/1'], [2, '1/2'], [4, '1/4'], [8, '1/8'], [16, '1/16']].map(([b, s]) => small(s, () => change(() => { at().b = b; }), e.b === b, `${s} note`)),
+      ...[[1, '1/1'], [2, '1/2'], [4, '1/4'], [8, '1/8'], [16, '1/16']].map(([b, s]) => small(s, () => change(() => { at().b = b; }), e.b === b, `${s} note`))));
+    rows.push(el('div.trow',
       small('Dot', () => change(() => { const v = at(); v.dots = v.dots ? 0 : 1; }), e.dots, 'Dotted'), small('Triplet', () => change(() => { const v = at(); v.tup = v.tup ? null : [3, 2]; }), e.tup, 'Triplet'),
-      el('span.gap'), small('+ after', addAfter, false, 'Add a note after this')));
+      n ? small('Tie', () => change(() => { const x = noteAt(); if (x.tie) delete x.tie; else x.tie = true; }), n.tie, 'Tie to the next note') : null,
+      el('span.gap'), n ? small('+ above', addNote, false, 'Add a note above, played together') : null, small('+ after', addAfter, false, 'Add a note after this'), small(icon('trash', 20), remove, false, 'Delete')));
     tools.replaceChildren(...rows);
   }
   function nearPitch() {
@@ -184,7 +190,7 @@ export function openEditor(song, params) {
     const text = ['R', 'L'].flatMap((h) => (b[h].length ? b[h] : [[]]).map((v, k) => `${h}${k ? k + 1 : ''}: ${formatVoice(v)}`)).join('\n');
     const ta = el('textarea.field.mono', { value: text, rows: 6, spellcheck: false, autocapitalize: 'off' });
     ta.setAttribute('aria-label', `${name(i)} as text`);
-    const msg = el('p.muted.tight', 'R is the right hand, L the left. C4/4 is a quarter note, [C4 E4]/2 a half-note chord, r/4 a rest, C4/8t a triplet.');
+    const msg = el('p.muted.tight', 'R is the right hand, L the left. C4/4 is a quarter note, [C4 E4]/2 a half-note chord, r/4 a rest, s/4 an invisible gap, C4/8t a triplet.');
     const read = () => {
       const out = { R: [], L: [] }; const warn = [];
       for (const line of ta.value.split('\n')) {

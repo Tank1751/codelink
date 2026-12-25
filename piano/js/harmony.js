@@ -42,6 +42,7 @@ export function findChords(comp) {
         for (const pc of set) { inside += w[pc]; if (!w[pc]) { missing++; if (!scale.has(pc)) odd++; } }
         let s = (inside - (total - inside) * 0.7) / total - ty.p - missing * 0.13 - odd * 0.2;
         if (low != null && low % 12 === r) s += 0.17;
+        else if (low != null && ty.n === '' && low % 12 === (r + 4) % 12) s += 0.1; // C with E in the bass is not E minor
         if (prev && prev.root === r && prev.type === ty) s += 0.1;
         if (!best || s > best.s) best = { s, root: r, type: ty };
       }

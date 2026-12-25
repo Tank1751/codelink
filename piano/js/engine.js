@@ -83,6 +83,13 @@ export class Engine {
     if (this.token !== token || this.playing) return; // paused again while waking up
     if (ok === false) { this.token = null; this.on.blocked?.(); return; }
     if (this.sec >= this.endSec - 0.02 || this.sec < this.startSec - 0.02) this.sec = this.startSec;
+    if (this.opts.countIn && !this.opts.wait) { // the count leads to a beat, not to the middle of one
+      const c = this.comp;
+      const tk = c.secToTick(this.sec);
+      const b = c.bars[Math.max(0, c.barAtTick(tk + 1))];
+      const bt = beatTicks(b.time);
+      this.sec = Math.max(this.startSec, c.tickToSec(b.t + Math.floor((tk - b.t + 1) / bt) * bt));
+    }
     this.sound.begin();
     this.sound.mute('backing', !this.opts.backing);
     this.cur = this.round(this.sec, this.sound.now + 0.08);
@@ -217,11 +224,9 @@ export class Engine {
     if (v === this.speed) return;
     if (this.playing) {
       const now = this.sound.now;
-      const r = this.roundAt(now);
-      r.sec += (now - r.at) * r.speed;
-      r.at = now;
+      const r = this.next || this.cur; // the last instants of a round run out at the old speed
+      if (now >= r.at) { r.sec += (now - r.at) * r.speed; r.at = now; }
       r.speed = v;
-      if (this.next && this.next !== r) this.next = null; // line it up again at the new speed
       clearTimeout(this.bandT);
       this.bandT = setTimeout(() => this.restartBand(), 200);
     }
