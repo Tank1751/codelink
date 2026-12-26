@@ -15,6 +15,19 @@ export class KeysView {
     this.next = new Map();
     this.held = new Set();
     this.wrong = new Set();
+    this.right = new Set();
+    this.timers = new Map();
+  }
+
+  /** Light a key up for a moment: 'right' or 'wrong'. */
+  flash(midis, kind, ms = 380) {
+    for (const m of midis) {
+      clearTimeout(this.timers.get(m));
+      this.right.delete(m); this.wrong.delete(m);
+      this[kind].add(m);
+      this.timers.set(m, setTimeout(() => { this[kind].delete(m); this.draw(); }, ms));
+    }
+    this.draw();
   }
 
   fit(notes) {
@@ -57,7 +70,7 @@ export class KeysView {
   }
 
   draw() {
-    const s = [...this.now].map(([m, v]) => m + v.hand + v.finger).join() + '|' + [...this.next].map(([m, v]) => m + v.hand + v.finger).join() + '|' + [...this.held].join() + '|' + [...this.wrong].join() + this.names + this.key;
+    const s = [...this.now].map(([m, v]) => m + v.hand + v.finger).join() + '|' + [...this.next].map(([m, v]) => m + v.hand + v.finger).join() + '|' + [...this.held].join() + '|' + [...this.wrong].join() + '|' + [...this.right].join() + this.names + this.key;
     if (s === this.sig || !this.rects) return;
     this.sig = s;
     const { ctx, theme: T } = this;
@@ -69,11 +82,12 @@ export class KeysView {
         const on = this.now.get(m);
         const nx = this.next.get(m);
         const wrong = this.wrong.has(m);
-        ctx.fillStyle = wrong ? T.mark : on ? T[on.hand] : this.held.has(m) ? T.held : r.black ? T.black : T.white;
+        const right = this.right.has(m);
+        ctx.fillStyle = wrong ? T.mark : right ? T.good : on ? T[on.hand] : this.held.has(m) ? T.held : r.black ? T.black : T.white;
         ctx.beginPath();
         ctx.roundRect(r.x + (r.black ? 0 : 0.5), -4, r.w - (r.black ? 0 : 1), r.h + (r.black ? 4 : 3), Math.min(5, r.w * 0.2));
         ctx.fill();
-        if (!on && !wrong) { // key edges
+        if (!on && !wrong && !right) { // key edges
           ctx.strokeStyle = T.edge;
           ctx.lineWidth = 1;
           if (!r.black) ctx.stroke();
@@ -83,14 +97,14 @@ export class KeysView {
         const cy = r.h - size * 0.95;
         const v = on || nx;
         if (v) {
-          if (!on) {
+          if (!on && !right && !wrong) {
             ctx.strokeStyle = T[v.hand];
             ctx.lineWidth = 2;
             ctx.fillStyle = r.black ? T.black : T.white;
             ctx.beginPath(); ctx.arc(cx, cy, Math.min(size * 0.72, r.w / 2 - 1), 0, 7);
             ctx.fill(); ctx.stroke();
           }
-          ctx.fillStyle = on ? T.on : r.black ? T.blackText : T[v.hand];
+          ctx.fillStyle = on || right || wrong ? T.on : r.black ? T.blackText : T[v.hand];
           ctx.font = `700 ${size}px Figtree, system-ui`;
           ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
           if (v.finger) ctx.fillText(v.finger, cx, cy + size * 0.06);
@@ -108,7 +122,7 @@ export class KeysView {
   readTheme() {
     const c = getComputedStyle(document.documentElement);
     const v = (n) => c.getPropertyValue(n).trim();
-    this.theme = { white: v('--key-white'), black: v('--key-black'), edge: v('--key-edge'), name: v('--key-name'), held: v('--key-held'), blackText: v('--key-black-text'), R: v('--rh-key'), L: v('--lh-key'), on: v('--on-key'), mark: '#C2185B' };
+    this.theme = { white: v('--key-white'), black: v('--key-black'), edge: v('--key-edge'), name: v('--key-name'), held: v('--key-held'), blackText: v('--key-black-text'), R: v('--rh-key'), L: v('--lh-key'), on: v('--on-key'), mark: '#C2185B', good: '#17764A' };
     this.sig = null;
   }
 }

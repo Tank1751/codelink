@@ -76,14 +76,15 @@ export class Engine {
     return { n: (Math.max(0, i) % cin.per) + 1, of: cin.per };
   }
 
-  async play() {
+  /** at: the audio time at which the music here was already begun, by the player's first note. */
+  async play({ at = null } = {}) {
     if (this.playing || !this.comp) return;
     const token = (this.token = {});
     const ok = await this.sound.unlock();
     if (this.token !== token || this.playing) return; // paused again while waking up
     if (ok === false) { this.token = null; this.on.blocked?.(); return; }
     if (this.sec >= this.endSec - 0.02 || this.sec < this.startSec - 0.02) this.sec = this.startSec;
-    if (this.opts.countIn && !this.opts.wait) { // the count leads to a beat, not to the middle of one
+    if (at == null && this.opts.countIn && !this.opts.wait) { // the count leads to a beat, not to the middle of one
       const c = this.comp;
       const tk = c.secToTick(this.sec);
       const b = c.bars[Math.max(0, c.barAtTick(tk + 1))];
@@ -92,7 +93,11 @@ export class Engine {
     }
     this.sound.begin();
     this.sound.mute('backing', !this.opts.backing);
-    this.cur = this.round(this.sec, this.sound.now + 0.08);
+    if (at == null) this.cur = this.round(this.sec, this.sound.now + 0.08);
+    else {
+      this.cur = this.round(this.sec, at, false);
+      this.point(this.cur, this.sec + Math.max(0, this.sound.now + 0.02 - at) * this.speed);
+    }
     this.next = null;
     this.hold = null;
     if (this.opts.wait) this.arm(this.sec);
@@ -103,9 +108,9 @@ export class Engine {
   }
 
   /** Set up a round that starts sounding at audio time `at`. */
-  round(from, at) {
+  round(from, at, count = this.opts.countIn && !this.opts.wait) {
     const r = { from, at, sec: from, speed: this.speed, cin: null, queue: { ...this.queue, count: [] }, ptr: {} };
-    if (this.opts.countIn && !this.opts.wait) {
+    if (count) {
       const c = this.comp;
       const tk = c.secToTick(from);
       const b = c.bars[Math.max(0, c.barAtTick(tk + 1))];
@@ -268,7 +273,7 @@ export class Engine {
       const t = Math.max(n.t, tk);
       (at.get(t) || at.set(t, []).get(t)).push(n);
     }
-    return [...at].sort((a, b) => a[0] - b[0]).map(([t, ns]) => ({ s: c.tickToSec(t), need: new Set(ns.map((n) => n.midi)), bar: ns[0].bar }));
+    return [...at].sort((a, b) => a[0] - b[0]).map(([t, ns]) => ({ t, notes: ns, s: c.tickToSec(t), need: new Set(ns.map((n) => n.midi)), bar: ns[0].bar }));
   }
 
   /** The next round of a loop, while waiting for each note. */
@@ -288,9 +293,9 @@ export class Engine {
   }
 
   /** The expected notes were played (or skipped): the music goes on from here, early or late. */
-  accept(skipped = false) {
+  accept(skipped = false, at = null) {
     if (!this.aim) return null;
-    const now = this.sound.now;
+    const now = Math.min(this.sound.now, at ?? Infinity);
     if (!this.targets.length) this.again(this.round(this.startSec, now));
     const t = this.targets[0];
     if (!t) return null;
@@ -299,18 +304,9 @@ export class Engine {
     this.cur.sec = t.s;
     this.cur.at = now;
     this.hold = this.targets.length ? this.targets[0].s : null;
-    if (!this.fresh) this.on.target?.(t.bar, late, skipped);
+    t.late = this.fresh ? 0 : late;
+    if (!this.fresh) this.on.target?.(t, late, skipped);
     this.fresh = false;
     return t;
-  }
-
-  press(midi) {
-    if (!this.opts.wait || !this.playing) return null;
-    const t = this.aim;
-    if (!t) return null;
-    if (!t.need.has(midi)) return { ok: false, bar: t.bar };
-    t.need.delete(midi);
-    if (!t.need.size) this.accept();
-    return { ok: true, bar: t.bar };
   }
 }

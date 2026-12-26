@@ -59,7 +59,7 @@ test('waiting is noted per bar and turned into slow spots', async () => {
   Object.assign(e.opts, { wait: true });
   e.load(compile(s, [0, 1]));
   const seen = [];
-  e.on.target = (bar, late, skipped) => seen.push([bar, Math.round(late * 10) / 10, skipped]);
+  e.on.target = (t, late, skipped) => seen.push([t.bar, Math.round(late * 10) / 10, skipped]);
   await e.play();
   clearInterval(e.timer);
   e.accept(); // the first note is not measured
@@ -81,11 +81,12 @@ test('slow spots and the starting speed follow the player', () => {
   const c = (id) => ({ id, n: 1, level: 2, R: true, L: true });
   let day = 0;
   const learn = (id, hard) => { const steps = stepsFor(c(id), null); for (let i = 0; i < hard; i++) markStep('s', c(id), steps, 'hard'); for (let i = 0; i < 40 && !markStep('s', c(id), steps, 'ok').done; i++); state.progress.s.chunks[id].last = ++day; };
-  assert.equal(chunkState('s', c('n'), 5).ease, 0);
+  const fresh = () => chunkState('s', c('n'), stepsFor(c('n'), null)).ease;
+  assert.equal(fresh(), 0.2); // 40%, on the way to 60%
   learn('a', 2); learn('b', 2);
-  assert.equal(chunkState('s', c('n'), 5).ease, 0.2);
+  assert.equal(fresh(), 0.3);
   learn('d', 0); learn('e', 0); learn('f', 0);
-  assert.equal(chunkState('s', c('n'), 5).ease, -0.1);
+  assert.equal(fresh(), 0.1);
 });
 
 test('after the last note of a loop the first one counts at once, and so does the arrow', async () => {
@@ -102,7 +103,7 @@ test('after the last note of a loop the first one counts at once, and so does th
   assert.equal(e.targets.length, 0);
   assert.deepEqual([...e.aim.need], [60]);
   snd.now += 0.3; // D4 would last much longer
-  assert.ok(e.press(60).ok);
+  assert.ok(e.accept());
   assert.equal(rounds, 1);
   assert.deepEqual([...e.aim.need], [62]);
   e.pause();

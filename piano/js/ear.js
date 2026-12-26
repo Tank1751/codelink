@@ -2,6 +2,7 @@
 // only whether these notes were just struck, which a phone microphone can answer.
 // Everything happens on the phone; no sound is recorded or sent.
 import { NET } from './ear-net.js';
+import { NET2 } from './ear-net2.js';
 
 const N = 8192;
 const HALF = N / 2;
@@ -64,26 +65,44 @@ export function judge(f, net = NET) {
 }
 
 export class Ear {
-  constructor(rate, net = NET) {
+  constructor(rate, net = NET, net2 = NET2) {
     this.rate = rate;
     this.net = net;
-    this.past = []; // recent spectra, newest last
-    this.hold = [new Float32Array(HALF), new Float32Array(HALF)]; // how loud it was before those, fading
-    this.floor = 1e-4;
+    this.net2 = net2;
+    this.frames = []; // the last moments, newest last
+    this.count = 0;
+    this.fade = [new Float32Array(HALF), new Float32Array(HALF)]; // how loud it was before those, fading
+    this.quiet = 1e-4;
     this.from = 0;
     this.tune = 0; // cents this piano is off, learned while listening
     this.lean = [0, 0, 0];
+    this.bar = Ear.SURE; // how sure it must be; higher is stricter
+    this.usual = 0; // how strongly this person's notes come in
+    this.struck = null; // when the last expected notes were played
     this.expect([]);
   }
 
-  /** The notes to listen for now. */
-  expect(midis) {
+  /** The notes to listen for now. since: from when on they count, if that is already known. */
+  expect(midis, since = null) {
     const same = this.need && [...midis].some((m) => this.need.includes(m));
     this.need = [...midis];
+    this.almost = 0;
+    this.near = -99;
+    this.clear();
+    // What sounds now, and swells in the next moment, belongs to the note before.
+    const last = this.frames[this.frames.length - 1];
+    const at = this.struck ?? last?.t;
+    this.struck = null;
+    if (since != null) this.from = since;
+    else if (at != null) this.from = at + (same ? Ear.AGAIN : SETTLE);
+    this.ptr = (this.frames.find((f) => f.t >= this.from) || { k: this.count }).k; // the next note may already have come
+  }
+
+  clear() {
     this.marks = new Map(); // note -> how sure, over the last moments
     this.got = new Map();
-    // What sounds now, and swells in the next moment, belongs to the note before.
-    if (this.past.length) this.from = this.past[this.past.length - 1].t + (same ? Ear.AGAIN : SETTLE);
+    this.log = new Map(); // note -> the same, since it first seemed to be there
+    this.maybe = null;
   }
 
   freq(m) { return 440 * 2 ** ((m - 69 + this.tune / 100) / 12); }
@@ -104,12 +123,30 @@ export class Ear {
     let sum = 0;
     for (let i = 20; i < 900; i++) sum += now[0][i];
     const lv = sum / 880;
-    this.floor = Math.max(1e-5, this.floor + (Math.min(this.floor * 1.5, lv) - this.floor) * (lv < this.floor ? 0.2 : 0.004));
-    this.past.push({ t, now });
-    while (this.past.length > 2 && this.past[1].t < t - BACK) {
-      const old = this.past.shift().now;
-      for (let w = 0; w < 2; w++) { const h = this.hold[w]; const o = old[w]; for (let i = 0; i < HALF; i++) h[i] = Math.max(h[i] * 0.97, o[i]); }
+    this.quiet = Math.max(1e-5, this.quiet + (Math.min(this.quiet * 1.5, lv) - this.quiet) * (lv < this.quiet ? 0.2 : 0.004));
+    const f = this.frames;
+    const n = f.length ? f[f.length - 1].start : 0;
+    f.push({ k: this.count++, t, now, floor: this.quiet, start: n, hold: this.fade });
+    let j = f.findIndex((q) => q.k === n);
+    if (j < 0) j = 0;
+    let moved = false;
+    while (j + 1 < f.length - 1 && f[j + 1].t < t - BACK) {
+      if (!moved) { this.fade = this.fade.map((h) => h.slice()); moved = true; }
+      for (let w = 0; w < 2; w++) { const h = this.fade[w]; const o = f[j].now[w]; for (let i = 0; i < HALF; i++) h[i] = Math.max(h[i] * 0.97, o[i]); }
+      j++;
     }
+    f[f.length - 1].start = f[j].k;
+    f[f.length - 1].hold = this.fade;
+    while (f.length > 30) f.shift();
+  }
+
+  /** Look at things as they were at one moment. */
+  look(i) {
+    const f = this.frames;
+    const j = Math.max(0, f[i].start - f[0].k);
+    this.past = f.slice(j, i + 1);
+    this.hold = f[i].hold;
+    this.floor = f[i].floor;
   }
 
   /** What was newly struck: the peaks that rose since `before`, as [bin, amount]. */
@@ -117,7 +154,7 @@ export class Ear {
     const bin = this.rate / N;
     const out = [];
     let all = 0; let total = 1e-9;
-    const top = Math.max(2600, this.freq(Math.max(...this.need)) * 1.3) / bin;
+    const top = Math.max(2600, this.freq(Math.max(60, ...this.need)) * 1.3) / bin;
     for (let i = Math.round(110 / bin); i < top; i++) {
       const v = now[i];
       if (v < now[i - 1] || v < now[i + 1] || v < this.floor * 3) continue; // peaks only
@@ -208,13 +245,178 @@ export class Ear {
     return out;
   }
 
-  /** Call about every 25 ms with the newest samples. True once the expected notes were struck. */
+  /** Call about every 25 ms with the newest samples. True once the expected notes were struck; `struck` says when. */
   hear(x, t) {
     this.take(x, t);
+    return this.go();
+  }
+
+  go() {
+    if (!this.need.length) return false;
+    while (this.ptr < this.count) {
+      const i = this.ptr++ - this.frames[0].k;
+      if (i >= 0 && this.step(i)) return true;
+    }
+    return false;
+  }
+
+  /** A second listener for other notes, hearing the same sound. */
+  side(midis = []) {
+    const e = Object.create(this);
+    Object.assign(e, { lean: [0, 0, 0], struck: null, need: null, ptr: this.count });
+    e.expect(midis);
+    return e;
+  }
+
+  /** Like go(), for a key used as a switch: only if it was struck alone, with nothing new below it. */
+  lone() {
+    this.almost = 0;
+    if (!this.go()) return false;
+    const f = this.frames;
+    const c = f.findIndex((q) => q.t >= this.struck);
+    const a = f[Math.min(f.length - 1, c + 2)].now[1]; const b = f[Math.max(0, c - 6)].now[1];
+    const cut = Math.floor(((this.freq(this.need[0]) / 1.12) * N) / this.rate);
+    let low = 0;
+    for (let k = 19; k < cut; k++) low = Math.max(low, a[k] - Math.max(b[k - 1], b[k], b[k + 1]) * 1.2);
+    if (low < this.peak(a, this.freq(this.need[0])) * 0.35 && this.certain > Ear.LONE) return true;
+    this.expect(this.need);
+    return false;
+  }
+
+  /**
+   * Which key was just struck, if not an expected one? Asked every moment; answers once per strike,
+   * and only when it is quite sure: { midi, t }.
+   */
+  other() {
+    if (this.hunt) return this.search();
+    const f = this.frames;
+    const i = f.length - 1;
+    if (i < 13) return null;
+    // Where the most came in, about a fifth of a second ago.
+    const c = i - 6;
+    const came = (j) => { if (f[j].came == null) { this.floor = f[j].floor; const b = this.burst; this.fresh(f[j].now[0], f[j - 5].now[0]); f[j].came = this.all; this.burst = b; } return f[j].came; };
+    const now = came(c);
+    if (f[c].t - (this.heardAt || 0) < 0.25 || now < came(c - 1) || now < came(c + 1) || now < came(c - 2) || now < came(c + 2)) return null;
+    if (this.loud && now < this.loud * 0.12) return null;
+    this.heardAt = f[c].t;
+    const t0 = f[c - 6].t;
+    // The likeliest keys, by how much of the new sound each explains; then the usual two looks at each.
+    this.look(c + 1);
+    const news = this.fresh(f[c + 1].now[1], f[c - 6].now[1]);
+    const all = this.all + 1e-9;
+    const list = [];
+    for (let m = 36; m <= 96; m++) {
+      let own = 0; let first = 0;
+      for (const [k, up] of news) if (this.owns(m, k)) { own += up; if (Math.abs((k * this.rate) / N / this.freq(m) - 1) < 0.04) first += up; }
+      if (first > 0) list.push([own / all + (0.3 * first) / all, m]);
+    }
+    list.sort((a, b) => b[0] - a[0]);
+    this.hunt = { list: list.slice(0, 5).map((x) => x[1]), t0, from: f[c - 5].k, now, best: null };
+    return this.search();
+  }
+
+  /** Two candidates at a time, so that a phone never stutters. */
+  search() {
+    const q = this.hunt;
+    for (const m of q.list.splice(0, 2)) {
+      const h = this.side([m]);
+      h.from = q.t0;
+      h.ptr = q.from;
+      h.want = true;
+      if (h.go() && (!q.best || h.certain > q.best.sure)) q.best = { midi: m, sure: h.certain, t: h.struck };
+    }
+    if (q.list.length) return null;
+    this.hunt = null;
+    if (!q.best || q.best.sure < Ear.OTHER) return null;
+    this.loud = this.loud ? this.loud * 0.8 + q.now * 0.2 : q.now;
+    return q.best;
+  }
+
+  step(i) {
+    this.look(i);
+    const { t } = this.frames[i];
     const bef = this.past.find((p) => p.t >= this.from);
-    if (!this.need.length || !bef || t - bef.t < 0.05) return false;
+    if (!bef || t - bef.t < 0.05) return false;
     const list = this.score(bef);
-    return this.decide(list, t);
+    this.need.forEach((m, k) => { const l = this.log.get(m) || this.log.set(m, []).get(m); l.push(list[k]); if (l.length > 14) l.shift(); });
+    const all = this.decide(list, t);
+    if (!this.maybe) {
+      if (all) this.maybe = { t, k: this.frames[i].k, all: this.all };
+      return false;
+    }
+    // Only a piano note is still there a moment later, just as high as before. Voices slide, bangs are gone.
+    const late = t - this.maybe.t;
+    if (late < 0.07) return false;
+    const y = this.sure(i);
+    this.near = Math.max(this.near ?? -99, y);
+    if (y > this.bar - this.almost * Ear.RETRY) {
+      this.certain = y;
+      this.struck = this.maybe.t;
+      this.usual = this.usual ? this.usual * 0.8 + Math.log2(this.maybe.all + 1e-6) * 0.2 : Math.log2(this.maybe.all + 1e-6);
+      return true;
+    }
+    if (late > 0.24) {
+      if (this.near > this.bar - 2) this.almost = Math.min(2, this.almost + 1); // played again after a near miss, it counts more easily
+      this.near = -99;
+      this.from = Math.max(this.from, this.maybe.t);
+      this.clear();
+    }
+    return false;
+  }
+
+  /** The second look: how sure that every expected note was really struck. */
+  sure(i, raw) {
+    const c = this.frames.findIndex((f) => f.k === this.maybe.k);
+    if (c < 0) return raw ? [] : -99;
+    const sh = this.shares(this.news);
+    const l = this.need.map((m) => { const f = this.again(m, c, i, sh); return raw ? f : judge(f, this.net2); });
+    return raw ? l : Math.min(...l);
+  }
+
+  /** Where a partial really lies, in cents off the key, and how strong it is. */
+  spot(mag, f) {
+    const q = (f * N) / this.rate;
+    const w = Math.max(1.5, q * 0.026);
+    let b = Math.max(1, Math.round(q));
+    for (let i = Math.max(1, Math.floor(q - w)); i <= Math.min(HALF - 2, Math.ceil(q + w)); i++) if (mag[i] > mag[b]) b = i;
+    const x = Math.log(mag[b - 1] + 1e-9); const y = Math.log(mag[b] + 1e-9); const z = Math.log(mag[b + 1] + 1e-9);
+    const p = b + clip((x - z) / (2 * (x - 2 * y + z) - 1e-9), -0.5, 0.5);
+    return [clip(1200 * Math.log2(p / q), -60, 60) / 30, mag[b]];
+  }
+
+  again(m, c, i, sh) {
+    const A = this.frames[c]; const B = this.frames[i]; const M = this.frames[(c + i) >> 1];
+    const f0 = this.freq(m);
+    const l = this.log.get(m) || [0];
+    const mean = l.reduce((s, v) => s + v, 0) / l.length;
+    const out = [mean, l[l.length - 1], Math.max(...l), Math.min(...l.slice(-3))];
+    const best = [];
+    for (let h = 1; h <= 4; h++) {
+      const f = f0 * partial(h);
+      if (f < 110 || f > 5000) { out.push(0, 0, 0); continue; }
+      const a = this.peak(A.now[0], f) + 1e-7; const b = this.peak(B.now[0], f) + 1e-7;
+      const side = (this.peak(B.now[1], f / 1.09) + this.peak(B.now[1], f * 1.09)) / 2 + 1e-7;
+      const p = this.peak(B.now[1], f) + 1e-7;
+      out.push(clip(Math.log2(b / a), -4, 2), clip(Math.log2(p / side), -3, 6), clip(Math.log2(p / (this.peak(B.hold[1], f) + 1e-7)), -4, 6));
+      best.push([p, f]);
+    }
+    best.sort((x, y) => y[0] - x[0]);
+    for (const q of [0, 1]) {
+      if (!best[q]) { out.push(0, 0, 0); continue; }
+      const [x] = this.spot(A.now[1], best[q][1]); const [y] = this.spot(M.now[1], best[q][1]); const [z] = this.spot(B.now[1], best[q][1]);
+      out.push(Math.abs(z), Math.abs(z - x), Math.abs(z - y));
+    }
+    let sum = 1e-9; let tone = 0; let mine = 0;
+    const s = B.now[1];
+    for (let k = 19; k < 450; k++) {
+      sum += s[k];
+      if (s[k] > s[k - 1] && s[k] >= s[k + 1] && s[k] > this.floor * 3) { tone += s[k]; if (this.need.some((n) => this.owns(n, k))) mine += s[k]; }
+    }
+    out.push(clip(Math.log2(tone / sum + 0.01), -7, 0), mine / (tone + 1e-9), sh.fit, sh.left, sh.alone(m));
+    out.push(this.usual ? clip(Math.log2(this.maybe.all + 1e-6) - this.usual, -7, 3) : 0);
+    out.push(clip(Math.log2((best[0]?.[0] || 0) / this.floor + 1), 0, 10), clip(Math.log2(sum / (A.hold[1].reduce((q, v, k) => (k >= 19 && k < 450 ? q + v : q), 0) + 1e-6)), -4, 6));
+    out.push(this.need.length > 1 ? 1 : 0, (m - 60) / 12, (B.t - A.t) * 10);
+    return out;
   }
 
   /** How sure it is about each expected note, from this moment alone. */
@@ -261,4 +463,4 @@ export class Ear {
   }
 }
 // How sure it must be: one note, a note of a chord, and how much a better fitting wrong key counts against it.
-Ear.SINGLE = -0.3; Ear.CHORD = -0.8; Ear.RIVAL = 0.3; Ear.AGAIN = AGAIN;
+Ear.SINGLE = -0.3; Ear.CHORD = -0.8; Ear.RIVAL = 0.3; Ear.AGAIN = AGAIN; Ear.SURE = 0; Ear.OTHER = 1.5; Ear.LONE = 1; Ear.RETRY = 1;

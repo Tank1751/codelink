@@ -1,38 +1,40 @@
 // The playing screen: moving sheet music, keyboard, transport, and the guided practice steps.
 import { el, icon, iconBtn, btn, sheet, toast, seg, toggleRow, sheetOpen, vibrate, settle } from './ui.js';
-import { state, saveSettings, logPractice } from './store.js';
+import { state, saveSettings, saveKeys, logPractice } from './store.js';
 import { compile, playOrder } from './model.js';
 import { ScoreView, readTheme } from './score.js';
 import { KeysView } from './keys.js';
 import { Engine } from './engine.js';
 import { Sound } from './sound.js';
-import { stepsFor, chunkState, markStep, speedOf, nextUp, progressOf, noteWaits } from './practice.js';
+import { planOf, chunkState, markStep, speedOf, nextUp, progressOf, noteWaits, noteKey, goalOf, nextGoal, raiseGoal, mixNext } from './practice.js';
 import { saveProgress } from './store.js';
-import { chunksOf, back, go, barsText } from './app.js';
+import { chunksOf, back, go, barsText, troubleRow } from './app.js';
 import { drawPrint } from './songprint.js';
 import { reasonText, leadIn, isCalm } from './analyze.js';
 import { midi } from './midi.js';
 import { mic } from './mic.js';
+import { Coach, speedKeys } from './coach.js';
 
 const sound = new Sound();
-let waiting = false; // "Wait for me" stays on from part to part
 const watch = (r) => { const [a, b] = r.split(': '); return (b ? `${b} (${a})` : a).toLowerCase(); };
 const pct = (v) => `${Math.round(v * 100)}%`;
 
-export function openPlayer(song, params) {
+/** home: the song an exercise belongs to; the exercise itself is not kept anywhere. */
+export function openPlayer(song, params, home = null) {
   const S = state.settings;
   const { chunks } = chunksOf(song);
   let chunk = chunks[+params.get('chunk') - 1] || null;
   if (chunk?.sameAs) chunk = chunks[chunk.sameAs - 1];
   if (chunk?.empty) chunk = null;
   const guided = !!chunk;
+  const mixing = guided && params.get('mix') === '1';
   const listen = !guided && params.get('listen') === '1';
   // Parts are practised as written; the whole song follows its repeat signs.
   const comp = compile(song, playOrder(song, !guided && song.playRepeats !== false));
   const hasHand = { R: comp.notes.some((n) => n.hand === 'R'), L: comp.notes.some((n) => n.hand === 'L') };
 
   const eng = new Engine(sound);
-  Object.assign(eng.opts, { backing: S.backing, style: S.style || (isCalm(comp) ? 'pad' : 'band'), click: S.click, notes: listen ? 'all' : S.notes, countIn: S.countIn, loop: guided });
+  Object.assign(eng.opts, { backing: S.backing, style: S.style || (isCalm(comp) ? 'pad' : 'band'), click: S.click, notes: listen ? 'all' : S.notes, countIn: S.countIn, loop: guided || !!home });
   const canvas = el('canvas.score');
   const kcanvas = el('canvas.keys');
   const score = new ScoreView(canvas);
@@ -49,6 +51,8 @@ export function openPlayer(song, params) {
   const nextB = iconBtn('next', 'Forward one note', () => step(1), 'step');
   const speedB = el('button.speed', { type: 'button', onclick: () => speedSheet() });
   speedB.setAttribute('aria-label', 'Speed');
+  const slowerB = iconBtn('minus', '5% slower', () => nudge(-1));
+  const fasterB = iconBtn('plus', '5% faster', () => nudge(1));
   const handBtn = (h, label) => {
     const b = el(`button.hand.${h}`, { type: 'button', onclick: () => { const v = { ...eng.hands, [h]: !eng.hands[h] }; if (!v.R && !v.L) v[h === 'R' ? 'L' : 'R'] = true; setHands(v); } }, h);
     b.setAttribute('aria-label', label);
@@ -63,12 +67,12 @@ export function openPlayer(song, params) {
   };
   const bandB = flag('band', 'Backing music', 'backing');
   const clickB = flag('metro', 'Metronome', 'click');
-  const waitB = iconBtn('mic', 'Wait for me', () => setWait(!eng.opts.wait), 'flag');
-  waitB.dataset.k = 'wait';
+  const hearB = iconBtn('mic', 'Listen to me', () => hearSheet(), 'flag hear');
   const moreB = iconBtn('more', 'More options', () => moreSheet());
   const title = el('button.ptitle', { type: 'button', onclick: () => partSheet() });
   const count = el('div.count', { hidden: true });
   const hint = el('div.hint', { hidden: true });
+  const ladder = el('span.ladder', { hidden: true });
   const hardB = btn('Too hard', () => rate('hard'), 'ghost slim');
   const okB = btn('Got it', () => rate('ok'), 'slim', 'check');
   const guide = el('div.guide', { hidden: !guided }, hardB, okB);
@@ -77,10 +81,10 @@ export function openPlayer(song, params) {
   strip.setAttribute('aria-label', 'Position in the song');
 
   const node = el('main.player',
-    el('div.ptop', iconBtn('back', 'Back', () => back(`#/song/${song.id}`)), title, guide),
-    el('div.pscore', canvas, count, hint),
+    el('div.ptop', iconBtn('back', 'Back', () => back(`#/song/${(home || song).id}`)), title, guide),
+    el('div.pscore', canvas, count, ladder, hint),
     strip,
-    el('div.pctl', el('div.grp.hands', lh, rh), el('div.grp.trans', prevB, playB, nextB), el('div.grp', speedB), el('div.grp', bandB, clickB, listen ? null : waitB, moreB)),
+    el('div.pctl', el('div.grp.hands', lh, rh), el('div.grp.trans', prevB, playB, nextB), el('div.grp.more', moreB), el('div.grp.spd', slowerB, speedB, fasterB), el('div.grp.tog', bandB, clickB, listen ? null : hearB)),
     kcanvas);
   if (guided) node.classList.add('guided');
 
@@ -89,19 +93,20 @@ export function openPlayer(song, params) {
   let st = null;
   let stepI = 0;
   let loops = 0;
-  const reps = new Map();
 
   const bar = (i) => comp.bars[i];
   const rangeOf = (c) => [bar(c.from).t, bar(c.to).t + bar(c.to).len];
 
-  function loadStep(autoplay) {
-    steps = stepsFor(chunk, chunks[chunk.n - 2]);
-    st = chunkState(song.id, chunk, steps.length);
+  let known = 0; // clean rounds of this step while the music waited
+  let rough = 0;
+  function loadStep() {
+    steps = planOf(song.id, chunk, chunks);
+    st = chunkState(song.id, chunk, steps);
     stepI = Math.min(st.step, steps.length - 1);
-    if (st.status === 'due' || st.status === 'done') stepI = steps.findIndex((x) => x.hands === (chunk.R && chunk.L ? 'RL' : x.hands) && x.speed >= 0.8);
-    applyStep(autoplay);
+    if (st.status === 'due' || st.status === 'done') stepI = Math.max(0, steps.findIndex((x) => !x.link && x.hands === (chunk.R && chunk.L ? 'RL' : x.hands)));
+    applyStep();
   }
-  function applyStep(autoplay) {
+  function applyStep() {
     const s = steps[stepI];
     const [a, b] = rangeOf(chunk);
     const from = s.link ? bar(chunks[chunk.n - 2].from).t : s.hands.includes('R') ? leadIn(comp, chunk.from) : a;
@@ -110,58 +115,81 @@ export function openPlayer(song, params) {
     score.range = [from, b];
     setHands({ R: s.hands.includes('R'), L: s.hands.includes('L') });
     setSpeed(speedOf(s, st));
-    loops = 0;
+    loops = known = rough = 0;
     keys.fit(comp.notes.filter((n) => n.t >= from && n.t < b));
+    arrange();
     sync();
-    if (autoplay) eng.play();
   }
+  const learned = () => st.status === 'done' || st.status === 'due';
   let ratedAt = 0;
+  /** 'ok' and 'hard' come from the buttons, 'leap', 'up' and 'down' from a round the app listened to. */
   function rate(result) {
-    if (performance.now() - ratedAt < 800) return; // a double tap counts once
-    ratedAt = performance.now();
-    const wasLearned = st.status === 'done' || st.status === 'due';
-    if (wasLearned) {
-      if (result === 'ok') { markStep(song.id, chunk, steps, 'touch'); eng.pause(); partDone(true); return; }
-      setSpeed(Math.max(0.3, eng.speed - 0.1));
+    const byHand = result === 'ok' || result === 'hard';
+    if (byHand) {
+      if (performance.now() - ratedAt < 800) return; // a double tap counts once
+      ratedAt = performance.now();
+      vibrate(12);
+    }
+    const good = ['ok', 'leap', 'up'].includes(result);
+    if (learned()) {
+      if (good) { markStep(song.id, chunk, steps, 'touch'); eng.pause(); partDone(true); return; }
+      setSpeed(Math.max(0.3, eng.speed - (byHand ? 0.1 : 0.05)));
       toast(`Slower: ${pct(eng.speed)}`);
       return;
     }
-    vibrate(12);
     const before = stepI;
     const p = markStep(song.id, chunk, steps, result, eng.speed);
-    st = { ...st, ...p };
+    const top = steps[stepI].faster && p.top < steps[stepI].speed; // a known part on its way to a higher speed
+    st = { ...st, ...p, ease: steps[stepI].faster ? Math.max(0, steps[stepI].speed - p.top) : p.ease };
     toast('', 1);
-    if (result === 'hard') {
-      setSpeed(speedOf(steps[stepI], p));
+    if (!good) {
+      setSpeed(steps[stepI].faster ? eng.speed - (byHand ? 0.1 : 0.05) : speedOf(steps[stepI], p));
       const was = eng.playing;
-      if (was) toast(`Slower: ${pct(eng.speed)}. Take your time.`); else showHint(`Slower: ${pct(eng.speed)}. Take your time.`);
+      const say = `Slower: ${pct(eng.speed)}. Take your time.`;
+      rough = 0;
+      if (!byHand) { toast(say); return; }
+      if (was) toast(say); else showHint(say);
       eng.pause();
       eng.seek(eng.range[0]);
-      if (was) eng.play();
+      if (was && !coach.listening) eng.play();
       loops = 0; sync();
       return;
     }
-    if (p.done) { eng.pause(); partDone(); return; }
+    if (p.done && !top) { eng.pause(); partDone(); return; }
+    if (!byHand && (top || p.step === before)) { // the loop simply goes on, a little faster
+      setSpeed(top ? p.top : speedOf(steps[stepI], p));
+      toast(`${result === 'leap' ? 'Flawless' : 'Well played'}. Now ${pct(eng.speed)}`, 1600);
+      return;
+    }
     const was = eng.playing;
-    stepI = p.step;
-    applyStep(false);
+    stepI = top ? 0 : p.step;
+    applyStep();
+    if (top) setSpeed(p.top);
     const s = steps[stepI];
-    showHint(before === stepI ? `Good. Now at ${pct(eng.speed)}` : `Next: ${s.label.toLowerCase()} at ${pct(eng.speed)}`);
-    if (was) setTimeout(() => { if (!sheetOpen() && node.isConnected && !eng.playing) eng.play(); }, 900);
+    showHint(before === stepI ? `Good. Now at ${pct(eng.speed)}` : `Next: ${s.label.toLowerCase()} at ${pct(eng.speed)}${coach.listening ? '. Your first note starts it.' : ''}`);
+    if (was && !coach.listening) setTimeout(() => { if (!sheetOpen() && node.isConnected && !eng.playing) eng.play(); }, 900);
   }
   function partDone(again = false) {
-    const next = nextUp(song.id, chunks);
     vibrate([15, 60, 25]);
+    if (mixing) { nextMix(); return; }
+    const next = nextUp(song.id, chunks);
     const c = el('canvas.print.big');
     const own = chunks.filter((x) => !x.empty && !x.sameAs);
-    const stand = (x) => chunkState(song.id, x, stepsFor(x, chunks[x.n - 2]).length);
+    const stand = (x) => chunkState(song.id, x, planOf(song.id, x, chunks));
     const n = own.filter((x) => stand(x).part === 1).length;
-    const refresh = next && stand(next).status === 'due';
-    const s = sheet(`Part ${chunk.n} ${again ? 'refreshed' : 'learned'}`, [c,
-      el('p', el('b', n === own.length ? 'You know every part now.' : `${n} of ${own.length} parts learned`)),
-      el('p.muted', next ? `${refresh ? `Time to refresh part ${next.n}, which you learned a while ago` : `Up next: part ${next.n}`}, ${barsText(next)}. ${next.reasons.length ? `Watch for: ${watch(next.reasons[0])}.` : ''}` : 'That was the last one. Play the whole song from start to end.'),
-      next ? btn(refresh ? `Refresh part ${next.n}` : 'Next part', () => openPart(next), 'wide', 'play') : btn('Play the whole song', () => go(`#/play/${song.id}`), 'wide', 'play'),
-      btn('Stop for today', () => { s.close(); settle().then(() => back(`#/song/${song.id}`)); }, 'ghost wide')]);
+    const all = n === own.length;
+    const status = next && stand(next).status;
+    const goal = pct(goalOf(song.id));
+    const does = status === 'due' ? `Refresh part ${next.n}` : status === 'faster' ? `Part ${next.n} up to ${goal}` : 'Next part';
+    const primary = !next || (status === 'due' && all) ? ['Play the whole song', () => go(`#/play/${song.id}`)] : [does, () => openPart(next)];
+    onHigh = primary[1];
+    const s = sheet(`Part ${chunk.n} ${again ? 'refreshed' : steps[0].faster ? `at ${goal}` : 'learned'}`, [c,
+      el('p', el('b', !all ? `${n} of ${own.length} parts learned` : next && status === 'faster' ? `You know every part. Now they get faster, up to ${goal}.` : 'You know every part now.')),
+      el('p.muted', next ? `${status === 'due' ? `Time to refresh part ${next.n}, which you learned a while ago` : `Up next: part ${next.n}`}, ${barsText(next)}. ${next.reasons.length ? `Watch for: ${watch(next.reasons[0])}.` : ''}` : `That was the last one. Play the whole song at ${goal} from start to end. More speed comes after that.`),
+      highNote(),
+      btn(primary[0], primary[1], 'wide', 'play'),
+      troubleRow(home || song, comp),
+      btn('Stop for today', () => { s.close(); settle().then(() => back(`#/song/${song.id}`)); }, 'ghost wide')], { onclose: () => { onHigh = null; } });
     const still = again || matchMedia('(prefers-reduced-motion: reduce)').matches;
     const t0 = performance.now() + 250;
     const paint = () => { // the new part fills with colour
@@ -171,7 +199,11 @@ export function openPlayer(song, params) {
     };
     requestAnimationFrame(paint);
   }
-  const openPart = (c) => go(`#/play/${song.id}?chunk=${c.n}`, true);
+  const openPart = (c) => go(`#/play/${song.id}?chunk=${c.n}${mixing ? '&mix=1' : ''}`, true);
+  function nextMix() {
+    const c = mixNext(song.id, chunks, chunk.n);
+    if (c) { toast(`Good. Now part ${c.n}`, 1600); openPart(c); }
+  }
 
   // --- State ---
   function setHands(h) {
@@ -183,16 +215,43 @@ export function openPlayer(song, params) {
     eng.setSpeed(Math.max(0.2, Math.min(1.5, Math.round(v * 100) / 100)));
     sync();
   }
+  /** Chosen by hand: climbing goes on from there. */
+  function ownSpeed(v) {
+    setSpeed(v);
+    if (!guided || learned() || steps[stepI].faster) return;
+    st.ease = Math.max(0, Math.round((steps[stepI].speed - eng.speed) * 100) / 100);
+    const p = progressOf(song.id).chunks[chunk.id];
+    if (p && !p.done) { p.ease = st.ease; saveProgress(); }
+  }
+  function nudge(d) {
+    ownSpeed(Math.max(0.3, Math.min(1.2, Math.round((eng.speed + d * 0.05) * 20) / 20)));
+    if (ramp) ramp = Math.max(ramp, eng.speed);
+    vibrate(8);
+    toast(pct(eng.speed), 900);
+  }
   function sync() {
     playB.innerHTML = icon(eng.playing ? 'pause' : 'play', 28);
     playB.setAttribute('aria-label', eng.playing ? 'Pause' : 'Play');
     speedB.textContent = pct(eng.speed);
     for (const [b, h] of [[lh, 'L'], [rh, 'R']]) { b.setAttribute('aria-pressed', String(!!eng.hands[h])); b.disabled = !hasHand[h]; }
     node.classList.toggle('waits', eng.opts.wait);
-    for (const b of [bandB, clickB, waitB]) b.setAttribute('aria-pressed', String(!!eng.opts[b.dataset.k]));
+    for (const [b, on] of [[bandB, eng.opts.backing], [clickB, eng.opts.click], [hearB, coach.listening && !coach.passive]]) b.setAttribute('aria-pressed', String(!!on));
     title.replaceChildren(el('b', guided ? steps[stepI]?.label || '' : song.title),
-      el('small', guided ? `Part ${chunk.n}, step ${stepI + 1}/${steps.length}${loops ? `, round ${loops + 1}` : ''}` : eng.range[0] > 0 || eng.range[1] < comp.end ? `Looping ${rangeText()}` : song.composer || 'Whole song'));
+      el('small', guided ? (mixing ? `Mix, part ${chunk.n}` : `Part ${chunk.n}, step ${stepI + 1}/${steps.length}`) : home ? 'Tricky keys, a new tune each time' : eng.range[0] > 0 || eng.range[1] < comp.end ? `Looping ${rangeText()}` : song.composer || 'Whole song'));
+    if (guided) climb();
     if (eng.playing) hint.hidden = true;
+  }
+  /** One rung per 5%, filled up to the speed right now. */
+  function climb() {
+    const s = steps[stepI];
+    ladder.hidden = !s || learned() || s.speed - s.from < 0.04;
+    if (ladder.hidden) return;
+    const low = Math.min(s.from, eng.speed);
+    const n = Math.round((s.speed - low) / 0.05) + 1;
+    const at = Math.round((eng.speed - low) / 0.05);
+    ladder.replaceChildren(...Array.from({ length: n }, (_, i) => el(i <= at ? 'i.on' : 'i')), el('em', pct(s.speed)));
+    ladder.setAttribute('role', 'img');
+    ladder.setAttribute('aria-label', `${pct(eng.speed)} on the way to ${pct(s.speed)}`);
   }
   const rangeText = () => {
     const a = comp.bars[comp.barAtTick(eng.range[0] + 1)].no;
@@ -203,7 +262,13 @@ export function openPlayer(song, params) {
 
   let began = 0;
   let lock = null;
-  let warnedSilent = false;
+  /** Keep the screen on while music plays or the app listens. */
+  async function awake() {
+    const want = () => node.isConnected && !document.hidden && (eng.playing || (coach.listening && !coach.passive));
+    if (!want()) { lock?.release?.(); lock = null; return; }
+    if (lock && !lock.released) return;
+    try { const l = await navigator.wakeLock?.request('screen'); if (want() && (!lock || lock.released)) lock = l; else l?.release(); } catch { /* battery saver */ }
+  }
   async function goBig() {
     if (!S.landscape || !matchMedia('(pointer: coarse)').matches) return;
     try { if (!document.fullscreenElement) await document.documentElement.requestFullscreen({ navigationUI: 'hide' }); } catch { /* fine without */ }
@@ -213,69 +278,76 @@ export function openPlayer(song, params) {
     if (!eng.playing) {
       goBig();
       if (opening) return; // the microphone is just being opened
-      if (eng.opts.wait && !midi.name && !mic.on) { // the microphone was closed while the app was in the background
-        await sound.unlock();
-        const wrong = await openMic();
-        if (!node.isConnected) { mic.close(); return; }
-        if (wrong) { setWait(false); toast(wrong, 4500); return; }
+      if (S.hear !== 'off' && !listen && !coach.ears) { // closed in the background, or not allowed to open without a tap
+        await listenNow(true);
+        if (!node.isConnected || eng.playing || coach.listening) return; // the first note starts it now
       }
     }
     eng.toggle();
   }
-  eng.on.state = async () => {
-    if (eng.playing) {
-      began = performance.now();
-      if (!lock) { try { const l = await navigator.wakeLock?.request('screen'); if (eng.playing && node.isConnected) lock = l; else l?.release(); } catch { /* battery saver */ } }
-      if (!warnedSilent && !eng.opts.backing && !eng.opts.click && eng.opts.notes === 'off') warnedSilent = true;
-    } else {
+  eng.on.state = () => {
+    if (eng.playing) began = performance.now();
+    else {
       keepWaits();
       if (began) logPractice((performance.now() - began) / 1000);
       began = 0;
-      lock?.release?.(); lock = null;
       keysAt = null;
     }
+    awake();
     sync();
   };
   eng.on.speed = () => (ramp && eng.speed < ramp - 0.001 ? Math.min(ramp, Math.round((eng.speed + 0.05) * 100) / 100) : 0);
   eng.on.blocked = () => { toast('The sound could not start. Close other apps that play sound, then tap again.', 4500); sync(); };
   sound.onlost = () => { if (eng.playing) { eng.pause(); showHint('Paused. Tap to go on.'); } };
   mic.onlost = () => {
-    if (!eng.opts.wait || midi.name) return;
+    if (S.hear === 'off' || midi.name) return;
     eng.pause();
+    awake(); sync();
     showHint('The microphone stopped. Tap to try again.');
   };
-  midi.onchange = () => {
+  let piano = midi.name;
+  midi.onchange = async () => {
+    const had = piano;
+    piano = midi.name;
+    if (had === piano) return;
     if (midi.name) mic.close(); // the cable knows better
-    if (midi.name || !eng.opts.wait || mic.on) return;
-    eng.pause(); eng.opts.wait = waiting = false;
+    eng.pause();
     keys.held.clear(); keys.wrong.clear(); keys.draw();
-    sync();
-    toast('The piano was disconnected.');
+    await listenNow();
+    if (had && !piano) toast('The piano was disconnected.');
   };
   eng.on.loop = () => {
     loops++;
+    score.marks.clear();
     sync();
   };
   eng.on.finish = () => {
+    coach.finish();
     sync();
-    if (guided) return;
+    if (guided || home) return;
     if (listen) { showHint('Tap to hear it again'); return; }
     const sp = progressOf(song.id);
     sp.last = Date.now();
     sp.plays = (sp.plays || 0) + 1;
     saveProgress();
     const next = nextUp(song.id, chunks);
+    const more = !next && eng.speed >= goalOf(song.id) - 0.001 ? nextGoal(song.id) : 0; // everything is known at this speed
+    const again = () => { s.close(); settle().then(() => { if (!coach.listening) eng.play(); else showHint('Your first note starts it.'); }); };
+    onHigh = again;
     const s = sheet('Played to the end', [
-      el('p.muted', eng.opts.wait ? 'Every note found. Now try it without waiting, at a slow speed.' : `That was ${pct(eng.speed)} speed${eng.speed < 1 ? '. Ready for a little faster?' : eng.speed > 1 ? ', faster than the real thing. Well done.' : ', full speed. Well done.'}`),
+      el('p.muted', eng.opts.wait ? 'Every note found. Now try it without waiting, at a slow speed.' : `That was ${pct(eng.speed)} speed${more ? `. You know the whole song at this speed, so the parts can now go up to ${pct(more)}.` : eng.speed < 1 ? '. Ready for a little faster?' : eng.speed > 1 ? ', faster than the real thing. Well done.' : ', full speed. Well done.'}`),
       judged(),
-      btn('Play again', () => { s.close(); settle().then(() => eng.play()); }, 'wide', 'play'),
-      eng.opts.wait ? btn('Play without waiting', () => { s.close(); settle().then(() => setWait(false)).then(() => eng.play()); }, 'ghost wide') : eng.speed < 1 ? btn(`Try ${pct(Math.min(1, eng.speed + 0.1))}`, () => { setSpeed(Math.min(1, eng.speed + 0.1)); s.close(); settle().then(() => eng.play()); }, 'ghost wide') : null,
-      next ? btn('Practice in parts', () => openPart(next), 'ghost wide') : null]);
+      highNote(),
+      btn('Play again', again, 'wide', 'play'),
+      more ? btn(`Bring the parts up to ${pct(more)}`, () => { raiseGoal(song.id); const c = nextUp(song.id, chunks); if (c) openPart(c); else again(); }, 'ghost wide') : null,
+      eng.opts.wait ? btn('Play without waiting', () => { s.close(); settle().then(() => setHear(coach.ears ? 'keep' : 'off')); }, 'ghost wide') : eng.speed < 1 ? btn(`Try ${pct(Math.min(1, eng.speed + 0.05))}`, () => { setSpeed(Math.min(1, eng.speed + 0.05)); again(); }, 'ghost wide') : null,
+      next ? btn('Practice in parts', () => openPart(next), 'ghost wide') : null,
+      troubleRow(song, comp)], { onclose: () => { onHigh = null; } });
   };
 
   // --- Note by note ---
   function step(d) {
-    if (d > 0 && eng.playing && eng.opts.wait) { eng.accept(true); return; }
+    if (d > 0 && eng.playing && eng.opts.wait) { coach.skip(); return; }
     const o = eng.step(d);
     if (!o) return;
     sync();
@@ -367,16 +439,19 @@ export function openPlayer(song, params) {
     sl.setAttribute('aria-label', 'Speed in percent');
     const chips = seg([[1, 'Full'], [0.8, '80%'], [0.6, '60%'], [0.4, '40%']], eng.speed, (v) => put(v), 'Speed');
     const bpm = el('small');
-    const put = (v) => { setSpeed(v); big.textContent = pct(eng.speed); sl.value = Math.round(eng.speed * 100); chips.set(eng.speed); bpm.textContent = `${Math.round(song.tempo * eng.speed)} beats per minute`; };
-    put(eng.speed);
-    sheet('Speed', [el('div.speedbig', big, bpm), chips, sl,
+    const put = (v) => { ownSpeed(v); big.textContent = pct(eng.speed); sl.value = Math.round(eng.speed * 100); chips.set(eng.speed); bpm.textContent = `${Math.round(song.tempo * eng.speed)} beats per minute`; };
+    const by = (d) => put(Math.max(0.3, Math.min(1.2, Math.round((eng.speed + d) * 20) / 20)));
+    bpm.textContent = `${Math.round(song.tempo * eng.speed)} beats per minute`;
+    sheet('Speed', [el('div.speedbig', big, bpm), el('div.row', btn('5% slower', () => by(-0.05), 'ghost grow', 'minus'), btn('5% faster', () => by(0.05), 'ghost grow', 'plus')), chips, sl,
       toggleRow('Speed up every round', 'Adds 5% each time a loop repeats, up to full speed', !!ramp, (v) => { ramp = v ? 1 : 0; if (v && !eng.opts.loop) { eng.opts.loop = true; toast('Loop is on'); } })]);
   }
   function moreSheet() {
-    const save = (k) => (v) => { S[k] = v; if (k in eng.opts) eng.opts[k] = v; saveSettings(); sync(); };
+    const save = (k) => (v) => { S[k] = v; if (k in eng.opts) eng.opts[k] = v; saveSettings(); arrange(); sync(); };
     sheet('Playing options', [
-      el('div.lab', el('span', 'Backing music'), seg([['band', 'Band'], ['pad', 'Soft chords'], ['beat', 'Drums']], eng.opts.style, (v) => { S.style = v; saveSettings(); eng.setStyle(v); if (!eng.opts.backing) { eng.setBacking(true); save('backing')(true); } }, 'Backing music')),
-      el('div.lab', el('span', 'Piano notes from the phone'), seg([['off', 'Off'], ['other', 'Other hand'], ['all', 'Both hands']], eng.opts.notes, save('notes'), 'Piano notes')),
+      toggleRow('Backing music', 'Silent while the music waits for you', eng.opts.backing, (v) => { eng.setBacking(v); save('backing')(v); }),
+      el('div.lab', el('span', 'Kind of backing'), seg([['band', 'Band'], ['pad', 'Soft chords'], ['beat', 'Drums']], S.style || eng.opts.style, (v) => { S.style = v; saveSettings(); arrange(); }, 'Kind of backing')),
+      el('div.lab', el('span', 'Piano notes from the phone'), seg([['off', 'Off'], ['other', 'Other hand'], ['all', 'Both hands']], S.notes, save('notes'), 'Piano notes')),
+      toggleRow('Metronome', null, eng.opts.click, save('click')),
       toggleRow('Count-in', 'One bar of clicks before the music starts', eng.opts.countIn, save('countIn')),
       guided ? null : (loopRow = toggleRow('Loop', 'Start again at the end', eng.opts.loop, (v) => { eng.opts.loop = v; autoLoop = false; })),
       guided ? null : barsRow(),
@@ -405,85 +480,161 @@ export function openPlayer(song, params) {
     return el('div.lab', el('span', 'Only these bars'), el('div.row.tight', a, el('span.muted', 'to'), b));
   }
   function partSheet() {
-    if (!guided) { back(`#/song/${song.id}`); return; }
+    if (!guided) { back(`#/song/${(home || song).id}`); return; }
     eng.pause();
-    const list = el('div.steps', steps.map((s, i) => el(`button.stepb${i === stepI ? '.on' : ''}${i < st.step ? '.did' : ''}`, { type: 'button', onclick: () => { box.close(); settle().then(() => { stepI = i; st.ease = 0; st.step = i; const p = progressOf(song.id).chunks[chunk.id]; if (p && !p.done) { p.step = i; p.ease = 0; saveProgress(); } else if (!p) { progressOf(song.id).chunks[chunk.id] = { step: i, ease: 0, last: Date.now() }; saveProgress(); } st.status = p?.done ? 'done' : 'going'; applyStep(false); }); } },
-      el('b', s.label), el('small', pct(s.speed)), i < st.step ? el('span', { html: icon('check', 18) }) : null)));
+    const list = el('div.steps', steps.map((s, i) => el(`button.stepb${i === stepI ? '.on' : ''}${i < st.step ? '.did' : ''}`, { type: 'button', onclick: () => { box.close(); settle().then(() => { stepI = i; const ease = i < st.step ? 0 : Math.round((s.speed - s.from) * 100) / 100; st.ease = ease; st.step = i; const p = progressOf(song.id).chunks[chunk.id]; if (p && !p.done) { p.step = i; p.ease = ease; saveProgress(); } else if (!p) { progressOf(song.id).chunks[chunk.id] = { step: i, ease, v: 2, last: Date.now() }; saveProgress(); } st.status = p?.done ? st.status : 'going'; applyStep(); }); } },
+      el('b', s.label), el('small', s.speed - s.from > 0.04 ? `${pct(s.from)} to ${pct(s.speed)}` : pct(s.speed)), i < st.step ? el('span', { html: icon('check', 18) }) : null)));
     const box = sheet(`Part ${chunk.n}, ${barsText(chunk)}`, [el('p.muted.tight', chunk.reasons.length ? `${reasonText(chunk.reasons)}.` : 'Nothing tricky in this part.'), list]);
     list.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
   }
 
-  // --- Wait for me: a connected piano tells us, otherwise the microphone listens ---
+  // --- Listening: a connected piano tells us, otherwise the microphone ---
+  let onHigh = null; // what the highest key does while a sheet is open
   let opening = false;
-  const openMic = async () => { opening = true; try { return await mic.open(sound.ctx); } finally { opening = false; } };
-  async function setWait(on) {
-    if (opening) return;
-    eng.pause();
-    if (!on) { eng.opts.wait = waiting = false; mic.close(); sync(); toast('Wait for me off', 1200); return; }
-    if (!midi.name && !S.micKnown) {
-      const s = sheet('Wait for me', [
-        el('p', 'The music stops at each note and goes on when you play it. Take all the time you need.'),
-        el('p.muted', 'The phone listens through its microphone, so put it close to the piano. It is best with one hand at a time. In thick chords it can miss a note or let a wrong one pass. If it gets stuck, play again or tap the arrow next to Play.'),
-        el('p.muted', 'Nothing is recorded or sent anywhere. Backing music is silent while it listens.'),
-        btn('Turn on', () => { S.micKnown = true; saveSettings(); s.close(); settle().then(() => setWait(true)); }, 'wide', 'mic')]);
+  let bars = new Map(); // bar index -> slips
+  let last = null; // how the last round went
+  const coach = new Coach(eng, sound, {
+    busy: () => sheetOpen(),
+    go: () => { const f = onHigh; onHigh = null; f?.(); },
+    begin: () => { score.marks.clear(); bars.clear(); lastDraw = ''; },
+    speed: nudge,
+    ok: (t) => mark(t, 'good'),
+    bad: (t) => { mark(t, 'mark'); bars.set(t.bar, (bars.get(t.bar) || 0) + 1); },
+    wrong: (m) => { if (!keys.held.has(m)) keys.flash([m], 'wrong', 700); else { keys.wrong.add(m); keys.draw(); } },
+    key: (t, hard) => { if (t.need.size === 1 && t.notes.length === 1) { noteKey(t.notes[0].midi, t.notes[0].hand, hard); keysNew = true; } },
+    round: played,
+  });
+  let keysNew = false;
+  function mark(t, how) {
+    if (coach.round && eng.cur && coach.round !== eng.cur) return; // belongs to the round before
+    for (const n of t.notes) for (const k of n.parts || [n.k]) score.marks.set(k, how);
+    if (how === 'good') keys.flash(t.need.size ? t.need : t.notes.map((n) => n.midi), 'right');
+    lastDraw = '';
+  }
+  /** What the phone itself plays: near the microphone only drums, since it could not tell its own notes from yours. */
+  function arrange() {
+    const shy = coach.mode === 'keep' && !coach.passive && coach.ears === 'mic' && !S.phones;
+    const style = shy ? 'beat' : S.style || (isCalm(comp) ? 'pad' : 'band');
+    eng.opts.notes = listen ? 'all' : shy ? 'off' : S.notes;
+    if (style !== eng.opts.style) eng.setStyle(style);
+    if (eng.playing) return;
+    if (coach.mode === 'wait' && S.climb && guided && !fresh()) coach.set('keep');
+    else if (coach.mode === 'keep' && !coach.passive && S.hear === 'wait' && (!guided || !S.climb || fresh())) coach.set('wait'); else return;
+    arrange();
+  }
+  /** A step not begun yet: the notes come first, so the music waits. */
+  const fresh = () => { const s = steps[stepI]; return !learned() && !s.link && !s.faster && known < 2 && eng.speed <= s.from + 0.001; };
+
+  /** A round is over; the app has listened. */
+  function played(r) {
+    last = r;
+    if (r.n < 2 || coach.passive) return;
+    // In thick chords the microphone hears less, which is not the player's fault.
+    const clean = r.ok >= r.n * (coach.ears === 'mic' && coach.mode === 'keep' ? 0.72 : 0.8) && r.bad <= Math.max(1, r.n * 0.12) && r.hard <= Math.max(1, r.n * 0.2);
+    const perfect = clean && !r.bad && r.ok >= r.n * 0.93;
+    if (home) { if (clean && ++known >= 3) { eng.pause(); drillDone(); } return; }
+    if (!S.climb) return;
+    if (!guided) { // bars looped by hand climb too
+      if (!eng.opts.loop || coach.mode !== 'keep' || ramp) return;
+      if (clean) rough = 0;
+      const v = clean ? Math.min(goalOf(song.id), eng.speed + (perfect ? 0.1 : 0.05)) : r.bad >= r.n * 0.35 && ++rough >= 2 ? Math.max(0.3, eng.speed - 0.05) : eng.speed;
+      if (Math.abs(v - eng.speed) < 0.01 || (clean && v < eng.speed)) return;
+      rough = 0;
+      setSpeed(v);
+      toast(clean ? `Well played. Now ${pct(eng.speed)}` : `Slower: ${pct(eng.speed)}. Take your time.`, 1600);
       return;
     }
-    if (!midi.name) {
-      await sound.unlock();
-      const wrong = await openMic();
-      if (wrong || !node.isConnected) { if (!node.isConnected) mic.close(); else toast(wrong, 4500); sync(); return; }
+    if (coach.mode === 'wait') {
+      if (S.hear !== 'wait' || !clean) return;
+      if (++known < 2) { toast('No slips. Once more like that.', 1600); return; }
+      eng.pause();
+      eng.seek(eng.range[0]);
+      arrange(); sync();
+      showHint(`You know the notes. Now it keeps going, at ${pct(eng.speed)}.`);
+      return;
     }
-    eng.opts.wait = waiting = true;
-    sync();
-    showHint(midi.name ? 'Tap to start. The music waits for your keys.' : 'Tap to start. The music waits until it hears you.');
+    if (clean) { rough = 0; if (st.status !== 'done' || mixing) rate(perfect ? 'leap' : 'up'); return; }
+    if (r.bad >= r.n * 0.35 && ++rough >= 2 && eng.speed > 0.3) rate('down');
+  }
+  function drillDone() {
+    vibrate([15, 60, 25]);
+    const again = () => go(`${location.hash.replace(/&r=\d+/, '')}&r=${Date.now() % 1e6}`, true);
+    onHigh = again;
+    const s = sheet('Three clean rounds', [el('p.muted', `${song.title} should feel easier now. The app keeps an eye on it.`), highNote(),
+      btn('One more tune', again, 'wide', 'play'),
+      btn('Back to the song', () => { s.close(); settle().then(() => back(`#/song/${home.id}`)); }, 'ghost wide')], { onclose: () => { onHigh = null; } });
+  }
+  const highNote = () => (coach.listening && coach.keys.length ? el('p.muted.tight', 'Or press the highest key on your piano.') : null);
+
+  const openMic = async () => { opening = true; try { return await mic.open(sound.ctx); } finally { opening = false; } };
+  /** Start listening the way it is set, or stop. byTap: the person just asked for it. */
+  async function listenNow(byTap = false) {
+    if (listen || opening) return;
+    if (S.hear !== 'off' && !midi.name && !mic.on) {
+      if (!byTap && !(await mic.allowed())) { if (node.isConnected) showHint('Tap to start listening'); return; }
+      const live = await sound.unlock();
+      if (!node.isConnected) return;
+      if (!live) { showHint('Tap to start'); return; }
+      const wrong = await openMic();
+      if (!node.isConnected) { if (!/^#\/play\//.test(location.hash)) mic.close(); return; }
+      if (wrong) { S.hear = 'off'; toast(wrong, 4500); }
+    }
+    const [hi, lo] = speedKeys(S.keysSize);
+    coach.keys = S.speedKeys && !comp.notes.some((n) => n.midi >= lo) ? [hi, lo] : [];
+    if (S.hear === 'off') mic.close();
+    if (mic.on) { mic.strictness(S.strict); mic.switches(coach.keys); }
+    // A connected piano always shows right and wrong, even with listening off.
+    if (S.hear === 'off') coach.set(midi.name ? 'keep' : 'off', true); else if (coach.passive || coach.mode === 'off' || !guided || !S.climb) coach.set(S.hear);
+    else coach.reset();
+    arrange();
+    awake(); sync();
+    if (S.hear !== 'off' && !document.fullscreenElement && navigator.userActivation?.isActive !== false) goBig(); // no tap on Play will come
+    if (S.hear !== 'off' && !eng.playing) showHint(coach.mode === 'wait' ? 'Play the first note. The music waits for you.' : 'Play the first note to start, or tap for a count-in.');
+  }
+  async function setHear(mode) {
+    if (opening) return;
+    eng.pause();
+    S.hear = mode;
+    S.micKnown = true;
+    known = 0;
+    coach.set('off');
+    saveSettings();
+    await listenNow(true);
+    saveSettings();
+  }
+  function hearSheet() {
+    const note = el('p.muted.tight');
+    const say = () => { note.textContent = { off: 'The app does not listen. The music just plays.', wait: 'The music stops at each note and goes on when you play it. Take all the time you need.', keep: `The music keeps going. Right notes turn green, wrong ones red.${midi.name || S.phones ? '' : ' Only drums play along, so the phone does not hear itself.'}` }[S.hear]; };
+    const size = { 49: 49, 61: 61, 76: 76, 88: 88 }[S.keysSize] || 61;
+    say();
+    const modes = seg([['off', 'Off'], ['wait', 'Waits'], ['keep', 'Keeps going']], S.hear, async (v) => { await setHear(v); modes.set(S.hear); say(); }, 'Listen to me');
+    sheet('Listen to me', [modes, note,
+      S.hear === 'off' && !midi.name ? el('p.muted.tight', 'The phone listens through its microphone, so put it close to the piano. Nothing is recorded or sent anywhere.') : null,
+      toggleRow('Climb by itself', 'In practice parts: first it waits while you learn the notes. After two clean rounds it loops and gets faster each time you play it well.', S.climb, (v) => { S.climb = v; saveSettings(); eng.pause(); if (S.hear !== 'off') coach.set(S.hear); arrange(); sync(); }),
+      toggleRow('Speed keys', coach.keys.length || !comp.notes.some((n) => n.midi >= speedKeys(size)[1]) ? 'Highest key of your piano: 5% faster. The white key below it: 5% slower.' : 'Off for this song, because it uses your highest keys itself.', S.speedKeys, (v) => { S.speedKeys = v; saveSettings(); listenNow(); }),
+      toggleRow('I use headphones', 'Then the whole band can play along while it listens', S.phones, (v) => { S.phones = v; saveSettings(); eng.pause(); arrange(); say(); }),
+      el('div.lab', el('span', 'How exact the microphone is'), seg([['easy', 'Easy'], ['normal', 'Normal'], ['strict', 'Strict']], S.strict, (v) => { S.strict = v; saveSettings(); mic.strictness(v); }, 'How exact')),
+      el('p.muted.tight', 'Easy if it misses notes you played. Strict if it goes on by itself.')]);
   }
   const waits = new Map(); // bar in the song -> [seconds waited, times]
-  eng.on.target = (b, late, skipped) => {
-    const w = waits.get(comp.bars[b].bi) || waits.set(comp.bars[b].bi, [0, 0]).get(comp.bars[b].bi);
+  eng.on.target = (t, late) => {
+    const w = waits.get(comp.bars[t.bar].bi) || waits.set(comp.bars[t.bar].bi, [0, 0]).get(comp.bars[t.bar].bi);
     if (late > 15) return; // went away for a while
     w[0] += Math.min(6, late); w[1]++;
   };
-  const keepWaits = () => { noteWaits(song.id, waits); waits.clear(); };
-  let aim = null;
-  let since = 0;
-  const listening = setInterval(() => {
-    if (!eng.playing || !eng.opts.wait) { aim = null; return; }
-    const t = eng.aim;
-    if (!t) return;
-    if (t !== aim) { aim = t; since = performance.now(); if (mic.on) mic.ear.expect(t.need); }
-    if (midi.name || !mic.on) return;
-    if (mic.hear()) { eng.accept(); return; }
-    if (performance.now() - since > 7000) {
-      since = performance.now() + 20000;
-      toast(!mic.heard && mic.level < 0.01 ? 'I can hardly hear anything. Is the phone close to the piano?' : 'Still waiting for this note. Play it again, or tap the arrow to go on.', 4000);
-    }
-  }, 25);
+  const keepWaits = () => { if (!home) noteWaits(song.id, waits); waits.clear(); if (keysNew) { keysNew = false; saveKeys(); } };
+  const listening = setInterval(() => coach.tick(), 25);
 
-  // --- Connected piano ---
-  const hits = new Map(); // bar index -> [right, wrong]
   midi.listener = (m, down) => {
-    if (down) keys.held.add(m); else { keys.held.delete(m); keys.wrong.delete(m); }
-    if (down && eng.playing) {
-      let r = eng.press(m);
-      if (!r && !eng.opts.wait) {
-        const near = comp.onsets.filter((o) => Math.abs(comp.tickToSec(o.t) - eng.pos()) < 0.3 * eng.speed + 0.05);
-        if (near.length) r = { ok: near.some((o) => o.notes.some((n) => n.midi === m)), bar: near[0].notes[0].bar };
-      }
-      if (r) {
-        const h = hits.get(r.bar) || hits.set(r.bar, [0, 0]).get(r.bar);
-        h[r.ok ? 0 : 1]++;
-        if (!r.ok) keys.wrong.add(m);
-      }
-    }
+    if (down) { keys.held.add(m); coach.press(m); } else { keys.held.delete(m); keys.wrong.delete(m); }
     keys.draw();
   };
   function judged() {
-    if (!hits.size) return null;
-    let ok = 0; let no = 0;
-    for (const [a, b] of hits.values()) { ok += a; no += b; }
-    const worst = [...hits].filter((x) => x[1][1] > 1).sort((a, b) => b[1][1] - a[1][1]).slice(0, 3).map(([k]) => comp.bars[k].no);
-    hits.clear();
-    return el('p', `${Math.round((ok / Math.max(1, ok + no)) * 100)}% of your notes were right.${worst.length ? ` Most slips: bar ${worst.join(', ')}.` : ''}`);
+    const r = last;
+    last = null;
+    if (!r || r.n < 4 || r.ok + r.bad < r.n * 0.3) return null;
+    const worst = [...bars].filter((x) => x[1] > 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => comp.bars[k].no);
+    return el('p', `${Math.round((r.ok / r.n) * 100)}% of the notes were right.${worst.length ? ` Most slips: bar ${worst.join(', ')}.` : ''}`);
   }
 
   // --- Frame loop ---
@@ -521,7 +672,7 @@ export function openPlayer(song, params) {
   }
 
   const onResize = () => { score.resize(); keys.resize(); lastDraw = ''; };
-  const onHide = () => { if (document.hidden) { eng.pause(); mic.close(); } };
+  const onHide = () => { if (document.hidden) { eng.pause(); mic.close(); awake(); } else if (S.hear !== 'off') listenNow(); };
   const onKey = (e) => {
     if (sheetOpen() || e.target.closest?.('input,select,textarea')) return;
     if (e.key === ' ') { e.preventDefault(); toggle(); }
@@ -536,16 +687,15 @@ export function openPlayer(song, params) {
       score.theme = readTheme();
       score.setSong(comp);
       eng.load(comp);
-      eng.opts.wait = waiting && !listen;
       if (guided) {
-        loadStep(false);
+        loadStep();
         const first = !Object.keys(progressOf(song.id).chunks).length;
         showHint(first ? 'Tap to start. It loops until you tap "Got it".' : 'Tap to start');
       } else {
         const last = state.settings.speeds?.[song.id];
         keys.fit(comp.notes);
         setHands({ R: hasHand.R || !hasHand.L, L: hasHand.L });
-        setSpeed(listen ? 1 : last || 0.8);
+        setSpeed(listen ? 1 : home ? 0.6 : last || goalOf(song.id));
         const spot = +params.get('spot');
         if (params.has('spot') && !listen && song.bars[spot]) { // one slow spot: that bar with its neighbours, round and round
           const k = Math.max(0, comp.order.indexOf(spot));
@@ -559,6 +709,7 @@ export function openPlayer(song, params) {
         }
         showHint(listen ? 'Tap to hear the song' : 'Tap to start. Drag to move.');
       }
+      listenNow();
       ro.observe(canvas);
       ro.observe(kcanvas);
       document.addEventListener('visibilitychange', onHide);
@@ -568,9 +719,10 @@ export function openPlayer(song, params) {
     close() {
       cancelAnimationFrame(raf);
       eng.pause();
-      if (!guided && !listen && !params.has('spot')) { (S.speeds ||= {})[song.id] = eng.speed; saveSettings(); }
+      lock?.release?.(); lock = null;
+      if (!guided && !listen && !home && !params.has('spot')) { (S.speeds ||= {})[song.id] = eng.speed; saveSettings(); }
       clearInterval(listening);
-      if (!/^#\/play\//.test(location.hash)) { mic.close(); waiting = false; }
+      if (!/^#\/play\//.test(location.hash)) { mic.close(); }
       midi.listener = null;
       midi.onchange = null;
       mic.onlost = null;

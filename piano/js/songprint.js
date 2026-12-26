@@ -1,7 +1,7 @@
 // The "songprint": a tiny picture of the whole song that fills with colour as parts are learned.
 import { barInfo, evTicks } from './model.js';
 import { midiOf } from './theory.js';
-import { chunkState, stepsFor } from './practice.js';
+import { chunkState, planOf } from './practice.js';
 
 export function drawPrint(canvas, song, chunks, { focus = null, head = null, grow = null } = {}) {
   const r = canvas.getBoundingClientRect();
@@ -19,7 +19,7 @@ export function drawPrint(canvas, song, chunks, { focus = null, head = null, gro
   let at = 0;
   const partOf = new Map();
   for (const c of chunks || []) {
-    const st = chunkState(song.id, c, stepsFor(c, chunks[c.n - 2]).length);
+    const st = chunkState(song.id, c, planOf(song.id, c, chunks));
     for (let i = c.from; i <= c.to; i++) partOf.set(i, grow && grow.id === c.id ? st.part * grow.k : st.part);
   }
   song.bars.forEach((b, i) => {

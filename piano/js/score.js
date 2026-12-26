@@ -8,7 +8,7 @@ const UI = 'Figtree, system-ui, sans-serif';
 export function readTheme(el = document.documentElement) {
   const c = getComputedStyle(el);
   const v = (n) => c.getPropertyValue(n).trim();
-  return { paper: v('--score'), ink: v('--score-ink'), line: v('--score-line'), soft: v('--score-soft'), R: v('--rh'), L: v('--lh'), mark: v('--mark'), on: v('--on-hand') };
+  return { paper: v('--score'), ink: v('--score-ink'), line: v('--score-line'), soft: v('--score-soft'), R: v('--rh'), L: v('--lh'), mark: v('--mark'), good: v('--good'), on: v('--on-hand') };
 }
 
 export class ScoreView {
@@ -18,6 +18,7 @@ export class ScoreView {
     this.theme = readTheme();
     this.hands = { R: true, L: true };
     this.range = null;
+    this.marks = new Map(); // note -> 'good' or 'mark', from listening
     this.zoom = 1;
     this.fingers = true;
     this.maxSp = 13.5;
@@ -198,6 +199,8 @@ export class ScoreView {
     else if (off) alpha = 0.2;
     else if (past) alpha = 0.34;
     if (isOn && h && !i.rest && (i.head || i.hh || i.nk || i.ledger)) color = T[h];
+    const how = i.nk && !i.rest && this.marks.get(i.nk);
+    if (how && o.live) { color = T[how]; alpha = 1; }
     const sel = o.selected && i.nk === o.selected;
     if (sel) { color = T.mark; alpha = 1; }
     if (o.bad && i.nk && o.bad.has(i.nk)) { color = T.mark; alpha = 1; }
@@ -272,7 +275,7 @@ export class ScoreView {
       case 'f': {
         const size = Math.max(11, 1.72 * sp);
         const x = X(i.x); const y = Y(i.y);
-        if (isOn || sel) {
+        if (isOn || sel || (how && o.live)) {
           ctx.beginPath(); ctx.arc(x, y, size * 0.5, 0, 7); ctx.fill();
           ctx.fillStyle = T.on;
         } else ctx.fillStyle = T[h];

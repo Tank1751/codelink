@@ -6,7 +6,8 @@ import { findIssues, compile, barNo } from './model.js';
 import { formatSongText, parseSongText } from './text.js';
 
 import { drawPrint } from './songprint.js';
-import { nextUp, songPart, chunkState, stepsFor, speedOf, slowBars } from './practice.js';
+import { nextUp, songPart, chunkState, planOf, speedOf, slowBars, hardKeys, mixable, goalOf, nextGoal, raiseGoal } from './practice.js';
+import { drillSong, keyText as keyLabel } from './drill.js';
 import { openPlayer } from './player.js';
 import { openEditor } from './editor.js';
 import { openAdd } from './add.js';
@@ -78,7 +79,10 @@ async function route() {
       if (shown !== token) return;
       if (!song) { toast('That song is no longer here.'); go('#/', true); return; }
       if (page === 'song') view = songPage(song);
-      else if (page === 'play') view = openPlayer(song, params);
+      else if (page === 'play') {
+        const ks = (params.get('keys') || '').split('-').map(Number).filter((k) => k >= 21 && k <= 108).slice(0, 2);
+        view = ks.length ? openPlayer(drillSong(ks, song.key), new URLSearchParams(), song) : openPlayer(song, params);
+      }
       else view = openEditor(song, params);
     } else if (page === 'add') view = await openAdd(params);
     else if (page === 'settings') view = settingsPage();
@@ -137,13 +141,13 @@ const lastSeen = (s) => Math.max(state.progress[s.id]?.last || 0, s.created || 0
 
 function nextCard(song, chunk, going) {
   const { chunks } = chunksOf(song);
-  const steps = stepsFor(chunk, chunks[chunk.n - 2]);
-  const st = chunkState(song.id, chunk, steps.length);
+  const steps = planOf(song.id, chunk, chunks);
+  const st = chunkState(song.id, chunk, steps);
   const step = steps[Math.min(st.step, steps.length - 1)];
   return el('button.next', { type: 'button', onclick: () => go(`#/play/${song.id}?chunk=${chunk.n}`) },
     el('span.next-t', el('small', going ? `Continue · ${song.title}` : song.title),
       el('b', `Part ${chunk.n}, ${barsText(chunk)}`),
-      el('small', st.status === 'due' ? 'Learned a while ago, worth a refresh' : `${step.label} at ${Math.round(speedOf(step, st) * 100)}%`)),
+      el('small', st.status === 'due' ? 'Learned a while ago, worth a refresh' : st.status === 'faster' ? `You know it. Now up to ${Math.round(step.speed * 100)}%` : `${step.label} at ${Math.round(speedOf(step, st) * 100)}%`)),
     el('span.next-p', { html: icon('play', 28) }));
 }
 const keyText = (k) => (k ? `${Math.abs(k)} ${k > 0 ? 'sharp' : 'flat'}${Math.abs(k) > 1 ? 's' : ''} (${(k > 0 ? 'F♯ C♯ G♯ D♯ A♯ E♯ B♯' : 'B♭ E♭ A♭ D♭ G♭ C♭ F♭').split(' ').slice(0, Math.abs(k)).join(' ')})` : 'No sharps or flats');
@@ -178,11 +182,20 @@ function songPage(song) {
   }
   const next = nextUp(song.id, chunks);
   const slow = slowBars(song.id, song.bars.length);
-  const steps = (x) => stepsFor(x, chunks[x.n - 2]);
+  const steps = (x) => planOf(song.id, x, chunks);
   const playAll = () => go(`#/play/${song.id}`);
-  if (!next) node.append(el('p.muted.tight', 'You have learned every part. Now play it from start to end.'));
+  const goal = Math.round(goalOf(song.id) * 100);
+  const up = nextGoal(song.id);
+  if (!next) node.append(el('p.muted.tight', `You have learned every part at ${goal}%. Now play it from start to end${up ? ', then take it further' : ''}.`));
   node.append(el('div.row.lead', next ? btn('Practice', () => go(`#/play/${song.id}?chunk=${next.n}`), 'grow', 'play') : btn('Play all', playAll, 'grow', 'play'),
     next ? btn('Play all', playAll, 'ghost grow') : null, btn('Listen', () => go(`#/play/${song.id}?listen=1`), 'ghost grow')));
+  const mix = mixable(song.id, chunks);
+  if (mix.length > 1 || (!next && up)) {
+    node.append(el('div.row', mix.length > 1 ? btn('Mix learned parts', () => go(`#/play/${song.id}?chunk=${mix[Math.floor(Math.random() * mix.length)].n}&mix=1`), 'ghost grow', 'mix') : null,
+      !next && up ? btn(`Go for ${Math.round(up * 100)}%`, () => { raiseGoal(song.id); route(); }, 'ghost grow', 'up') : null));
+  }
+  const trouble = troubleRow(song, comp);
+  if (trouble) node.append(trouble);
 
   if (slow.length) {
     node.append(el('h2.sec', 'Your slow spots'), el('p.muted.tight', 'Where the music had to wait for you longest. Tap one to loop it with the bars around it.'),
@@ -195,8 +208,8 @@ function songPage(song) {
   for (const x of chunks) {
     if (x.section) list.append(el('h3', x.section));
     if (x.empty) continue;
-    const st = chunkState(song.id, x, steps(x).length);
-    const label = st.status === 'done' ? 'Learned' : st.status === 'due' ? 'Refresh' : st.status === 'going' ? `Step ${Math.min(st.step + 1, steps(x).length)} of ${steps(x).length}` : '';
+    const st = chunkState(song.id, x, steps(x));
+    const label = st.status === 'done' ? 'Learned' : st.status === 'faster' ? `Up to ${goal}%` : st.status === 'due' ? 'Refresh' : st.status === 'going' ? `Step ${Math.min(st.step + 1, steps(x).length)} of ${steps(x).length}` : '';
     list.append(el(`button.part${x === next ? '.is-next' : ''}${x.sameAs ? '.same' : ''}`, { type: 'button', onclick: () => go(`#/play/${song.id}?chunk=${x.sameAs || x.n}`) },
       el('span.num', String(x.n)),
       el('span.part-t', el('b', cap(barsText(x))), el('small', x.sameAs ? `Same as part ${x.sameAs}` : x.reasons.length ? reasonText(x.reasons) : ['', 'Nothing tricky here', 'A bit more to play', 'A lot to play'][x.level])),
@@ -213,6 +226,19 @@ function level(n) {
   e.setAttribute('role', 'img');
   e.setAttribute('aria-label', ['', 'Easy', 'Medium', 'Tricky'][n]);
   return e;
+}
+
+/** A quiet offer to practise the one or two keys that go wrong most. Nothing if there are none, or it was turned down lately. */
+export function troubleRow(song, comp) {
+  const away = state.settings.keysAway || {};
+  const list = hardKeys(new Set(comp.notes.map((n) => n.midi))).filter((k) => !(away[k.midi] > Date.now() - 2 * 86400000));
+  if (!list.length) return null;
+  const later = () => { state.settings.keysAway = { ...away, ...Object.fromEntries(list.map((k) => [k.midi, Date.now()])) }; saveSettings(); };
+  const names = list.map((k) => keyLabel(k.midi, song.key)).join(' and ');
+  const row = el('div.trouble',
+    el('button', { type: 'button', onclick: () => { later(); go(`#/play/${song.id}?keys=${list.map((k) => k.midi).join('-')}`); } }, el('b', `${names} ${list.length > 1 ? 'slip' : 'slips'} often`), el('small', 'Tap for a short exercise')),
+    iconBtn('close', 'Not now', () => { later(); row.remove(); }));
+  return row;
 }
 
 function songMenu(song) {
@@ -293,6 +319,11 @@ function settingsPage() {
     el('div.lab', el('span', 'Note names on the keys'), seg([['off', 'None'], ['c', 'Only C'], ['all', 'All']], S.names, set('names'), 'Note names')),
     toggleRow('Finger numbers', 'Shown on the sheet music', S.fingers, set('fingers')),
     toggleRow('Turn sideways when playing', 'Full screen, with more music in view', S.landscape, set('landscape')),
+    el('h2.sec', 'Practice'),
+    el('div.lab', el('span', 'Learn parts up to'), seg([[0.7, '70%'], [0.8, '80%'], [0.9, '90%'], [1, '100%']], S.goal, set('goal'), 'Learn parts up to')),
+    el('p.muted.tight', 'Parts count as learned at this speed. Once you know the whole song, you can take it faster from there.'),
+    el('div.lab', el('span', 'Keys on your piano'), seg([[49, '49'], [61, '61'], [76, '76'], [88, '88']], S.keysSize, set('keysSize'), 'Keys on your piano')),
+    el('p.muted.tight', 'While the app listens, the highest key makes the music 5% faster, and the white key below it 5% slower.'),
     el('h2.sec', 'Piano cable (MIDI)'), m, midiBtn,
     el('h2.sec', 'Backup'), el('p.muted.tight', 'Songs live only on this phone. Save a backup before you change phones or clear Chrome.'),
     el('div.row', btn('Save backup', async () => download(`kanade-backup-${dayKey()}.json`, await exportBackup(), 'application/json'), 'ghost grow'), btn('Restore', () => pick.click(), 'ghost grow')), pick,

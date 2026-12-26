@@ -124,11 +124,13 @@ test('pausing while counting in does not move the song back', async () => {
 
 test('waiting for the piano takes early notes and follows the chosen hand', async () => {
   const { e } = await playFor(twoBars, 0.1, { wait: true });
-  assert.ok(e.press(60).ok);
+  const need = () => [...e.aim.need];
+  assert.ok(need().includes(60) && need().length > 1); // both hands
   e.setHands({ R: true, L: false });
-  assert.ok(e.press(60).ok);
-  assert.ok(e.press(62).ok); // well before its time
-  assert.ok(e.press(64).ok);
-  assert.equal(e.press(60).ok, false);
+  assert.deepEqual(need(), [60]);
+  e.accept();
+  assert.deepEqual(need(), [62]);
+  e.accept(); // well before its time
+  assert.deepEqual(need(), [64]);
   e.pause();
 });

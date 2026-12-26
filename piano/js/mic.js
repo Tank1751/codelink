@@ -1,7 +1,8 @@
-// The microphone, open only while "Wait for me" is on. Nothing is recorded or sent.
+// The microphone, open only on the playing screen while the app listens. Nothing is recorded or sent.
 import { Ear } from './ear.js';
 
 const SIZE = 8192;
+const STRICT = { easy: -1.2, normal: 0, strict: 0.9 };
 class Mic {
   constructor() { this.buf = new Float32Array(SIZE); this.onlost = null; }
 
@@ -27,22 +28,41 @@ class Mic {
     this.an.fftSize = SIZE;
     this.src.connect(this.an);
     this.ear = new Ear(ctx.sampleRate);
-    this.level = 0; // the loudest lately
-    this.heard = 0; // how loud it was when notes were recognised
+    this.level = 0; // how loud it is right now
+    this.highs = [];
     return '';
+  }
+
+  /** Was the microphone allowed before, so that it can open without asking? */
+  async allowed() {
+    try { return (await navigator.permissions.query({ name: 'microphone' })).state === 'granted'; } catch { return false; }
   }
 
   get on() { return !!this.stream?.active; }
 
-  /** True once the expected notes were struck. */
-  hear() {
+  strictness(name) { if (this.ear) this.ear.bar = STRICT[name] ?? 0; }
+
+  /** Keys that work as switches; they are heard along with everything else. */
+  switches(midis) { this.highs = midis.map((m) => { const e = this.ear.side([m]); e.bar = 0; return e; }); }
+
+  /** Take in what sounded last. Call about every 25 ms. */
+  take() {
     this.an.getFloatTimeDomainData(this.buf);
     let m = 0;
     for (let i = SIZE - 1200; i < SIZE; i++) m = Math.max(m, Math.abs(this.buf[i]));
-    this.level = Math.max(m, this.level * 0.997); // fades by half in about 6 seconds
-    const ok = this.ear.hear(this.buf, this.ctx.currentTime);
-    if (ok) this.heard = this.level;
-    return ok;
+    this.level = Math.max(m, this.level * 0.85);
+    this.ear.take(this.buf, this.ctx.currentTime);
+  }
+
+  /** The switch key just pressed, or 0. */
+  pressed() {
+    let hit = null;
+    for (const e of this.highs) if (e.lone()) { hit = e; break; }
+    if (!hit) return 0;
+    const at = hit.struck;
+    for (const e of this.highs) { e.struck = at; e.expect(e.need); }
+    this.ear.heardAt = at; // not a wrong note
+    return hit.need[0];
   }
 
   close() {

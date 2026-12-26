@@ -1,6 +1,7 @@
 // Small helpers for building screens, bottom sheets and icons.
 const P = {
   back: '<path d="M15 5l-7 7 7 7"/>', close: '<path d="M6 6l12 12M18 6L6 18"/>', plus: '<path d="M12 5v14M5 12h14"/>',
+  minus: '<path d="M6 12h12"/>', mix: '<path d="M4 7h3.5c5 0 4 10 9 10H20M4 17h3.500c5 0 4-10 9-10H20M17 4l3 3-3 3M17 14l3 3-3 3"/>',
   play: '<path d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l11-6.8a.8.8 0 0 0 0-1.4l-11-6.8A.8.8 0 0 0 8 5.2z" fill="currentColor" stroke="none"/>',
   pause: '<rect x="6.5" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/><rect x="13.5" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/>',
   prev: '<path d="M17 6l-8 6 8 6zM6.5 6v12"/>', next: '<path d="M7 6l8 6-8 6zM17.5 6v12"/>',

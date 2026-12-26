@@ -30,16 +30,18 @@ export const meta = {
   del: (k) => tx('meta', 'readwrite', (s) => s.delete(k)),
 };
 
-const DEFAULTS = { theme: 'auto', names: 'c', fingers: true, backing: true, style: null, click: false, countIn: true, notes: 'off', landscape: true, zoom: 1 };
-export const state = { settings: { ...DEFAULTS }, progress: {}, log: {} };
+const DEFAULTS = { theme: 'auto', names: 'c', fingers: true, backing: true, style: null, click: false, countIn: true, notes: 'off', landscape: true, zoom: 1, goal: 0.8, climb: true, hear: 'off', keysSize: 61, speedKeys: true, phones: false, strict: 'normal' };
+export const state = { settings: { ...DEFAULTS }, progress: {}, log: {}, keys: {} };
 
 export async function loadState() {
-  const [s, p, l] = await Promise.all(['settings', 'progress', 'log'].map(meta.get));
+  const [s, p, l, k] = await Promise.all(['settings', 'progress', 'log', 'keys'].map(meta.get));
   Object.assign(state.settings, s);
   state.progress = p || {};
   state.log = l || {};
+  state.keys = k || {};
 }
 export const saveSettings = () => meta.put('settings', { ...state.settings });
+export const saveKeys = () => meta.put('keys', state.keys);
 export const saveProgress = () => meta.put('progress', state.progress);
 
 export const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -54,7 +56,7 @@ export async function exportBackup() {
   const all = await songs.all();
   const crops = {};
   for (const s of all) { const c = await meta.get(`crops:${s.id}`); if (c) crops[s.id] = c; }
-  return JSON.stringify({ kanade: 1, songs: all, progress: state.progress, log: state.log, settings: state.settings, crops });
+  return JSON.stringify({ kanade: 1, songs: all, progress: state.progress, log: state.log, keys: state.keys, settings: state.settings, crops });
 }
 /** A song from a file may be damaged: keep it only if the app can work with it. */
 export function cleanSong(s) {
@@ -96,6 +98,7 @@ export async function importBackup(data, force = false) {
   if (['band', 'pad', 'beat'].includes(data.settings?.style)) state.settings.style = data.settings.style;
   for (const k of Object.keys(DEFAULTS)) if (typeof data.settings?.[k] === typeof DEFAULTS[k]) state.settings[k] = data.settings[k];
   for (const [k, v] of Object.entries(data.log || {})) state.log[k] = Math.max(state.log[k] || 0, +v || 0);
-  await Promise.all([saveProgress(), saveSettings(), meta.put('log', state.log)]);
+  for (const [m, k] of Object.entries(data.keys || {})) if (+m >= 21 && +m <= 108 && k?.n > (state.keys[m]?.n || 0) && k.bad >= 0) state.keys[m] = { n: +k.n, bad: +k.bad, hand: k.hand === 'L' ? 'L' : 'R' };
+  await Promise.all([saveProgress(), saveSettings(), saveKeys(), meta.put('log', state.log)]);
   return { n, kept };
 }
