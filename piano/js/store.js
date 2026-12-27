@@ -97,6 +97,8 @@ export async function importBackup(data, force = false) {
   }
   if (['band', 'pad', 'beat'].includes(data.settings?.style)) state.settings.style = data.settings.style;
   for (const k of Object.keys(DEFAULTS)) if (typeof data.settings?.[k] === typeof DEFAULTS[k]) state.settings[k] = data.settings[k];
+  const only = { goal: [0.7, 0.8, 0.9, 1], hear: ['off', 'wait', 'keep'], keysSize: [49, 61, 76, 88], strict: ['easy', 'normal', 'strict'] };
+  for (const k of Object.keys(only)) if (!only[k].includes(state.settings[k])) state.settings[k] = DEFAULTS[k];
   for (const [k, v] of Object.entries(data.log || {})) state.log[k] = Math.max(state.log[k] || 0, +v || 0);
   for (const [m, k] of Object.entries(data.keys || {})) if (+m >= 21 && +m <= 108 && k?.n > (state.keys[m]?.n || 0) && k.bad >= 0) state.keys[m] = { n: +k.n, bad: +k.bad, hand: k.hand === 'L' ? 'L' : 'R' };
   await Promise.all([saveProgress(), saveSettings(), saveKeys(), meta.put('log', state.log)]);

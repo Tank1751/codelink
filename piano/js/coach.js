@@ -11,7 +11,7 @@ export const speedKeys = (size) => { const t = TOP[size] || 96; return t === 103
 export class Coach {
   /**
    * on: ok(target) and bad(target): how an expected note went; wrong(midi): a key that is not expected;
-   * key(target, hard): for the statistics; round({ n, ok, bad, hard }); speed(+1 or -1); begin(); go(): the
+   * key(target, hard): for the statistics; round({ n, ok, bad, hard, part }), part: it was not a whole one; speed(+1 or -1); begin(); go(): the
    * highest key while a sheet is open; busy(): is one open?
    */
   constructor(eng, sound, on) {
@@ -41,21 +41,21 @@ export class Coach {
       if (k) this.press(k);
     }
     if (this.on.busy()) { this.aim = null; return; }
-    if (!this.eng.playing) this.ready();
-    else if (this.mode === 'wait') this.follow();
+    if (!this.eng.playing) this.ready(); else this.sig = '';
+    if (!this.eng.playing) { /* waiting for the first note */ } else if (this.mode === 'wait') this.follow();
     else this.check();
     if (byEar && this.aim) {
       const { ear } = mic;
       if (ear.go()) { ear.heardAt = Math.max(ear.heardAt || 0, ear.struck); this.last = ear.struck; this.hit(ear.struck - LAG); return; }
       const o = ear.other();
-      if (o && o.t > (this.last || 0) + 0.2 && !this.near(o.midi)) this.slip(o.midi, o.t - LAG);
+      if (o && o.t > (this.last || 0) + 0.2 && !this.near(o.midi, o.t - LAG)) this.slip(o.midi, o.t - LAG);
     }
   }
 
   /** Is this one of the notes around here? A bit early or late is not wrong. */
-  near(m) {
+  near(m, at) {
     const i = this.j || 0;
-    const around = this.eng.playing && this.mode === 'keep' ? [this.list[i - 1], this.list[i + 1]] : [this.before, this.eng.targets?.[1]];
+    const around = this.eng.playing && this.mode === 'keep' ? [this.list[i - 1], this.list[i + 1]].filter((t) => t && Math.abs(at - this.due(t)) < 0.35) : [this.before];
     return [this.aim, ...around].some((t) => t && t.notes.some((n) => n.midi === m));
   }
 
@@ -63,7 +63,9 @@ export class Coach {
   press(m) {
     const i = this.keys.indexOf(m);
     if (i >= 0 && !this.aim?.need.has(m)) { if (this.on.busy()) { if (!i) this.on.go(); } else this.on.speed(i ? -1 : 1); return; }
-    if (!this.aim || this.on.busy()) return;
+    if (!this.aim || this.on.busy() || this.starting) return;
+    if (this.eng.playing && this.mode === 'keep' && (!this.round || this.round !== this.eng.cur && this.round !== this.eng.next)) this.check(); // the music has only just begun
+    if (!this.aim) return;
     if (this.left.delete(m)) { if (!this.left.size) this.hit(this.sound.now); } else if (!this.aim.need.has(m)) this.slip(m, this.sound.now);
   }
 
@@ -76,7 +78,7 @@ export class Coach {
     const sig = `${at.toFixed(3)}|${eng.hands.R}${eng.hands.L}|${eng.range}`;
     if (this.aim && this.sig === sig) return;
     this.sig = sig;
-    this.look(eng.targetsFrom(at)[0] || null);
+    this.look(eng.targetsFrom(at)[0] || eng.targetsFrom(eng.startSec)[0] || null); // nothing left from here: from the top
   }
 
   async start(t, at) {
@@ -179,6 +181,7 @@ export class Coach {
     const t = this.tally;
     this.tally = null;
     if (!t || !t.n) return;
+    if (t.n < this.eng.targetsFrom(this.eng.startSec).length) t.part = true;
     if (now) this.on.round(t); else setTimeout(() => this.on.round(t), 0);
   }
   /** The music reached its end. */

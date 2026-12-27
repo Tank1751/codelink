@@ -92,6 +92,47 @@ test('keeps going: a wrong key put right at once counts as right', async () => {
   t.end();
 });
 
+test('back at the start after a pause, the first note is expected again, not the one it stopped at', async () => {
+  for (const mode of ['wait', 'keep']) {
+    const t = await table(mode, { loop: true });
+    await t.run(0.1); await t.press(60); await t.run(1); await t.press(62); await t.run(0.1);
+    t.eng.pause(); t.eng.seek(0); // what "Too hard" does
+    await t.run(0.1);
+    assert.deepEqual([...t.c.aim.need], [60], mode);
+    await t.press(60);
+    assert.equal(t.eng.playing, true);
+    t.end();
+  }
+});
+
+test('paused during the last note, the first note starts it over', async () => {
+  const t = await table('keep', { loop: true });
+  await t.run(0.1); await t.press(60); await t.run(3.3);
+  t.eng.pause();
+  await t.run(0.1);
+  assert.deepEqual([...(t.c.aim?.need || [])], [60]);
+  t.end();
+});
+
+test('only whole rounds count as rounds', async () => {
+  for (const mode of ['wait', 'keep']) {
+    const t = await table(mode, { loop: true });
+    await t.run(0.1); await t.press(60); await t.run(1); await t.press(62); await t.run(1); t.eng.pause(); await t.run(0.1);
+    await t.press([...t.c.aim.need][0]); await t.run(0.1); if (mode === 'wait') { await t.run(1); await t.press(65); }
+    await t.run(2.8);
+    assert.ok(t.rounds.length >= 1 && t.rounds[0].part, `${mode} ${JSON.stringify(t.rounds)}`);
+    t.end();
+  }
+});
+
+test('a key pressed in the very moment the music starts does no harm', async () => {
+  const t = await table('keep');
+  await t.run(0.1);
+  await t.eng.play(); clearInterval(t.eng.timer); // by a tap; the coach has not looked yet
+  t.c.press(61); t.c.press(60);
+  t.end();
+});
+
 test('the two highest keys change the speed and never count as mistakes', async () => {
   assert.deepEqual([speedKeys(61), speedKeys(88), speedKeys(76), speedKeys(49)], [[96, 95], [108, 107], [103, 101], [84, 83]]);
   const t = await table('wait');

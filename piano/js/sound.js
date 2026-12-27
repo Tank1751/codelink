@@ -122,7 +122,7 @@ export class Sound {
     const o = this.track(c.createOscillator());
     const g = c.createGain();
     o.type = 'sine';
-    o.frequency.setValueAtTime(strong ? 1760 : 1175, t);
+    o.frequency.setValueAtTime(strong ? 1811.6 : 1209.1, t); // between two piano keys, so listening never takes it for a note
     g.gain.setValueAtTime(0, t);
     g.gain.linearRampToValueAtTime(strong ? 0.5 : 0.32, t + 0.002);
     g.gain.exponentialRampToValueAtTime(0.0008, t + 0.07);

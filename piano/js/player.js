@@ -98,6 +98,7 @@ export function openPlayer(song, params, home = null) {
   const rangeOf = (c) => [bar(c.from).t, bar(c.to).t + bar(c.to).len];
 
   let known = 0; // clean rounds of this step while the music waited
+  let asked = false; // "Waits" was chosen just now, so it waits here too
   let rough = 0;
   function loadStep() {
     steps = planOf(song.id, chunk, chunks);
@@ -116,6 +117,8 @@ export function openPlayer(song, params, home = null) {
     setHands({ R: s.hands.includes('R'), L: s.hands.includes('L') });
     setSpeed(speedOf(s, st));
     loops = known = rough = 0;
+    asked = false;
+    score.marks.clear();
     keys.fit(comp.notes.filter((n) => n.t >= from && n.t < b));
     arrange();
     sync();
@@ -137,21 +140,25 @@ export function openPlayer(song, params, home = null) {
       toast(`Slower: ${pct(eng.speed)}`);
       return;
     }
+    if (steps[stepI].faster && good && eng.speed < st.top - 0.001) { // taken slower for now: back up from there
+      setSpeed(Math.min(st.top, eng.speed + (result === 'up' ? 0.05 : 0.1)));
+      toast(`Good. Now ${pct(eng.speed)}`, 1600);
+      return;
+    }
     const before = stepI;
     const p = markStep(song.id, chunk, steps, result, eng.speed);
     const top = steps[stepI].faster && p.top < steps[stepI].speed; // a known part on its way to a higher speed
     st = { ...st, ...p, ease: steps[stepI].faster ? Math.max(0, steps[stepI].speed - p.top) : p.ease };
     toast('', 1);
     if (!good) {
-      setSpeed(steps[stepI].faster ? eng.speed - (byHand ? 0.1 : 0.05) : speedOf(steps[stepI], p));
+      setSpeed(steps[stepI].faster ? Math.max(0.3, eng.speed - (byHand ? 0.1 : 0.05)) : speedOf(steps[stepI], p));
       const was = eng.playing;
       const say = `Slower: ${pct(eng.speed)}. Take your time.`;
       rough = 0;
       if (!byHand) { toast(say); return; }
-      if (was) toast(say); else showHint(say);
       eng.pause();
       eng.seek(eng.range[0]);
-      if (was && !coach.listening) eng.play();
+      if (was && !coach.listening) { toast(say); eng.play(); } else showHint(coach.listening ? `Slower: ${pct(eng.speed)}. Your first note starts it.` : say);
       loops = 0; sync();
       return;
     }
@@ -296,7 +303,7 @@ export function openPlayer(song, params, home = null) {
     awake();
     sync();
   };
-  eng.on.speed = () => (ramp && eng.speed < ramp - 0.001 ? Math.min(ramp, Math.round((eng.speed + 0.05) * 100) / 100) : 0);
+  eng.on.speed = () => (ramp && !(guided && S.climb && coach.listening) && eng.speed < ramp - 0.001 ? Math.min(ramp, Math.round((eng.speed + 0.05) * 100) / 100) : 0);
   eng.on.blocked = () => { toast('The sound could not start. Close other apps that play sound, then tap again.', 4500); sync(); };
   sound.onlost = () => { if (eng.playing) { eng.pause(); showHint('Paused. Tap to go on.'); } };
   mic.onlost = () => {
@@ -523,12 +530,13 @@ export function openPlayer(song, params, home = null) {
     arrange();
   }
   /** A step not begun yet: the notes come first, so the music waits. */
-  const fresh = () => { const s = steps[stepI]; return !learned() && !s.link && !s.faster && known < 2 && eng.speed <= s.from + 0.001; };
+  const fresh = () => { const s = steps[stepI]; return known < 2 && (asked || (!learned() && !s.link && !s.faster && eng.speed <= s.from + 0.001)); };
 
   /** A round is over; the app has listened. */
   function played(r) {
+    if (!node.isConnected) return;
     last = r;
-    if (r.n < 2 || coach.passive) return;
+    if (r.n < 2 || r.part || coach.passive) return;
     // In thick chords the microphone hears less, which is not the player's fault.
     const clean = r.ok >= r.n * (coach.ears === 'mic' && coach.mode === 'keep' ? 0.72 : 0.8) && r.bad <= Math.max(1, r.n * 0.12) && r.hard <= Math.max(1, r.n * 0.2);
     const perfect = clean && !r.bad && r.ok >= r.n * 0.93;
@@ -597,6 +605,7 @@ export function openPlayer(song, params, home = null) {
     S.hear = mode;
     S.micKnown = true;
     known = 0;
+    asked = mode === 'wait';
     coach.set('off');
     saveSettings();
     await listenNow(true);

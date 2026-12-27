@@ -327,7 +327,10 @@ export class Ear {
     }
     if (q.list.length) return null;
     this.hunt = null;
-    if (!q.best || q.best.sure < Ear.OTHER) return null;
+    if (!q.best) return null;
+    // Most slips land right beside the expected key; anything else must be clearer.
+    const beside = this.need?.some((m) => Math.abs(m - q.best.midi) <= 4);
+    if (q.best.sure < (beside ? Ear.BESIDE : Ear.OTHER)) return null;
     this.loud = this.loud ? this.loud * 0.8 + q.now * 0.2 : q.now;
     return q.best;
   }
@@ -463,4 +466,4 @@ export class Ear {
   }
 }
 // How sure it must be: one note, a note of a chord, and how much a better fitting wrong key counts against it.
-Ear.SINGLE = -0.3; Ear.CHORD = -0.8; Ear.RIVAL = 0.3; Ear.AGAIN = AGAIN; Ear.SURE = 0; Ear.OTHER = 1.5; Ear.LONE = 1; Ear.RETRY = 1;
+Ear.SINGLE = -0.3; Ear.CHORD = -0.8; Ear.RIVAL = 0.3; Ear.AGAIN = AGAIN; Ear.SURE = 0; Ear.OTHER = 1.5; Ear.BESIDE = 0.5; Ear.LONE = 1; Ear.RETRY = 1;
