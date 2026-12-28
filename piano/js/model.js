@@ -104,7 +104,8 @@ export function playOrder(song, repeats = true) {
  * Returns { bars, notes, onsets, end, tickToSec, secToTick }.
  * notes: sounding notes (ties merged) { t, dur, midi, hand, bar, k, src, finger, key }
  */
-export function compile(song, order = playOrder(song, song.playRepeats !== false)) {
+/** picked: the order is a choice of bars, so notes tied across a gap in it do not belong together. */
+export function compile(song, order = playOrder(song, song.playRepeats !== false), picked = false) {
   const info = barInfo(song);
   const bars = [];
   const notes = [];
@@ -113,7 +114,9 @@ export function compile(song, order = playOrder(song, song.playRepeats !== false
   order.forEach((bi, k) => {
     const bar = song.bars[bi];
     const inf = info[bi];
-    bars.push({ ...inf, bi, no: barNo(song, bi), k, t, bar });
+    const jump = picked && k > 0 && bi !== order[k - 1] + 1;
+    if (jump) { open.R = new Map(); open.L = new Map(); }
+    bars.push({ ...inf, bi, no: barNo(song, bi), k, t, bar, jump });
     for (const h of HANDS) {
       const ending = new Map();
       (bar[h] || []).forEach((v, vi) => {

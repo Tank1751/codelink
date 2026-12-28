@@ -123,7 +123,11 @@ export class ScoreView {
       const cur = cb.bar;
       ctx.fillStyle = T.ink;
       ctx.globalAlpha = live ? 0.75 : 0.3;
-      if (bi > 0) this.barline(bx, top, bot, sp, prev, cur, lay, Y);
+      if (cb.jump) { // bars are left out here
+        const thin = Math.max(1.5, 0.2 * sp);
+        ctx.fillRect(bx - 0.32 * sp - thin / 2, top - 0.8 * sp, thin, bot - top + 1.6 * sp);
+        ctx.fillRect(bx + 0.32 * sp - thin / 2, top - 0.8 * sp, thin, bot - top + 1.6 * sp);
+      } else if (bi > 0) this.barline(bx, top, bot, sp, prev, cur, lay, Y);
       else if (cur.repeatStart) this.barline(bx, top, bot, sp, null, cur, lay, Y);
       ctx.globalAlpha = live ? 0.55 : 0.25;
       ctx.font = `600 ${Math.max(10, 1.15 * sp)}px ${UI}`;

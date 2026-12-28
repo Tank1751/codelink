@@ -121,8 +121,10 @@ export function carryProgress(songId, before, after) {
   if (!ch) return;
   const last = (l) => (l.length ? l[l.length - 1].to : -1);
   if (last(before) !== last(after)) { // bars were added or removed: the numbers no longer match
-    if (sp.slow) { delete sp.slow; return saveProgress(); }
-    return;
+    if (!sp.slow && !sp.own) return;
+    delete sp.slow;
+    delete sp.own;
+    return saveProgress();
   }
   let changed = false;
   for (const c of after) {

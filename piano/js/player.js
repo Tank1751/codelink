@@ -1,7 +1,7 @@
 // The playing screen: moving sheet music, keyboard, transport, and the guided practice steps.
 import { el, icon, iconBtn, btn, sheet, toast, seg, toggleRow, sheetOpen, vibrate, settle } from './ui.js';
 import { state, saveSettings, saveKeys, logPractice } from './store.js';
-import { compile, playOrder } from './model.js';
+import { compile, playOrder, barNo } from './model.js';
 import { ScoreView, readTheme } from './score.js';
 import { KeysView } from './keys.js';
 import { Engine } from './engine.js';
@@ -14,10 +14,13 @@ import { reasonText, leadIn, isCalm } from './analyze.js';
 import { midi } from './midi.js';
 import { mic } from './mic.js';
 import { Coach, speedKeys } from './coach.js';
+import { parseBars, formatBars, sayBars, runs, keepChoice, choicesOf } from './bars.js';
 
 const sound = new Sound();
 const watch = (r) => { const [a, b] = r.split(': '); return (b ? `${b} (${a})` : a).toLowerCase(); };
 const pct = (v) => `${Math.round(v * 100)}%`;
+const cap = (t) => t[0].toUpperCase() + t.slice(1);
+let carry = null; // what goes along when switching to other bars while playing: { hash, speed, hands, at, play }
 
 /** home: the song an exercise belongs to; the exercise itself is not kept anywhere. */
 export function openPlayer(song, params, home = null) {
@@ -28,13 +31,20 @@ export function openPlayer(song, params, home = null) {
   if (chunk?.empty) chunk = null;
   const guided = !!chunk;
   const mixing = guided && params.get('mix') === '1';
-  const listen = !guided && params.get('listen') === '1';
+  const from = carry?.hash === location.hash ? carry : null;
+  carry = null;
+  // Bars of one's own choice, round and round; or one slow spot with its neighbours.
+  const spot = params.has('spot') && song.bars[+params.get('spot')] ? +params.get('spot') : null;
+  const chosen = guided || home ? [] : spot != null ? [spot - 1, spot, spot + 1].filter((i) => song.bars[i]) : parseBars(params.get('bars'), song.bars.length);
+  const own = chosen.length ? chosen : null;
+  const listen = !guided && !own && params.get('listen') === '1';
   // Parts are practised as written; the whole song follows its repeat signs.
-  const comp = compile(song, playOrder(song, !guided && song.playRepeats !== false));
+  const all = compile(song, playOrder(song, !guided && song.playRepeats !== false));
+  const comp = own ? compile(song, own, true) : all;
   const hasHand = { R: comp.notes.some((n) => n.hand === 'R'), L: comp.notes.some((n) => n.hand === 'L') };
 
   const eng = new Engine(sound);
-  Object.assign(eng.opts, { backing: S.backing, style: S.style || (isCalm(comp) ? 'pad' : 'band'), click: S.click, notes: listen ? 'all' : S.notes, countIn: S.countIn, loop: guided || !!home });
+  Object.assign(eng.opts, { backing: S.backing, style: S.style || (isCalm(all) ? 'pad' : 'band'), click: S.click, notes: listen ? 'all' : S.notes, countIn: S.countIn, loop: guided || !!own || !!home });
   const canvas = el('canvas.score');
   const kcanvas = el('canvas.keys');
   const score = new ScoreView(canvas);
@@ -69,13 +79,15 @@ export function openPlayer(song, params, home = null) {
   const clickB = flag('metro', 'Metronome', 'click');
   const hearB = iconBtn('mic', 'Listen to me', () => hearSheet(), 'flag hear');
   const moreB = iconBtn('more', 'More options', () => moreSheet());
-  const title = el('button.ptitle', { type: 'button', onclick: () => partSheet() });
+  const title = el('button.ptitle', { type: 'button', onclick: () => (guided ? partSheet() : home ? back(`#/song/${home.id}`) : barsSheet()) });
   const count = el('div.count', { hidden: true });
   const hint = el('div.hint', { hidden: true });
   const ladder = el('span.ladder', { hidden: true });
   const hardB = btn('Too hard', () => rate('hard'), 'ghost slim');
   const okB = btn('Got it', () => rate('ok'), 'slim', 'check');
   const guide = el('div.guide', { hidden: !guided }, hardB, okB);
+  const barsB = btn('Bars', () => barsSheet(), 'ghost slim barsb', 'loop');
+  barsB.setAttribute('aria-label', 'Choose other bars');
   const strip = el('canvas.strip');
   strip.setAttribute('role', 'slider');
   strip.setAttribute('aria-label', 'Position in the song');
@@ -83,7 +95,7 @@ export function openPlayer(song, params, home = null) {
   const node = el('main.player',
     el('div.ptop', iconBtn('back', 'Back', () => back(`#/song/${(home || song).id}`)), title, guide),
     el('div.pscore', canvas, count, ladder, hint),
-    strip,
+    el('div.prow', strip, home ? null : barsB),
     el('div.pctl', el('div.grp.hands', lh, rh), el('div.grp.trans', prevB, playB, nextB), el('div.grp.more', moreB), el('div.grp.spd', slowerB, speedB, fasterB), el('div.grp.tog', bandB, clickB, listen ? null : hearB)),
     kcanvas);
   if (guided) node.classList.add('guided');
@@ -243,8 +255,8 @@ export function openPlayer(song, params, home = null) {
     for (const [b, h] of [[lh, 'L'], [rh, 'R']]) { b.setAttribute('aria-pressed', String(!!eng.hands[h])); b.disabled = !hasHand[h]; }
     node.classList.toggle('waits', eng.opts.wait);
     for (const [b, on] of [[bandB, eng.opts.backing], [clickB, eng.opts.click], [hearB, coach.listening && !coach.passive]]) b.setAttribute('aria-pressed', String(!!on));
-    title.replaceChildren(el('b', guided ? steps[stepI]?.label || '' : song.title),
-      el('small', guided ? (mixing ? `Mix, part ${chunk.n}` : `Part ${chunk.n}, step ${stepI + 1}/${steps.length}`) : home ? 'Tricky keys, a new tune each time' : eng.range[0] > 0 || eng.range[1] < comp.end ? `Looping ${rangeText()}` : song.composer || 'Whole song'));
+    title.replaceChildren(el('b', guided ? steps[stepI]?.label || '' : own ? cap(sayBars(song, own)) : song.title),
+      el('small', guided ? (mixing ? `Mix, part ${chunk.n}` : `Part ${chunk.n}, step ${stepI + 1}/${steps.length}`) : home ? 'Tricky keys, a new tune each time' : own ? song.title : song.composer || 'Whole song'));
     if (guided) climb();
     if (eng.playing) hint.hidden = true;
   }
@@ -260,11 +272,6 @@ export function openPlayer(song, params, home = null) {
     ladder.setAttribute('role', 'img');
     ladder.setAttribute('aria-label', `${pct(eng.speed)} on the way to ${pct(s.speed)}`);
   }
-  const rangeText = () => {
-    const a = comp.bars[comp.barAtTick(eng.range[0] + 1)].no;
-    const b = comp.bars[comp.barAtTick(eng.range[1] - 1)].no;
-    return a === b ? `bar ${a}` : `bars ${Math.max(1, a)}–${b}`;
-  };
   function showHint(t) { hint.textContent = t; hint.hidden = false; }
 
   let began = 0;
@@ -293,7 +300,7 @@ export function openPlayer(song, params, home = null) {
     eng.toggle();
   }
   eng.on.state = () => {
-    if (eng.playing) began = performance.now();
+    if (eng.playing) { began = performance.now(); if (own) progressOf(song.id).last = Date.now(); }
     else {
       keepWaits();
       if (began) logPractice((performance.now() - began) / 1000);
@@ -332,6 +339,7 @@ export function openPlayer(song, params, home = null) {
     coach.finish();
     sync();
     if (guided || home) return;
+    if (own) { showHint(coach.listening && !coach.passive ? 'Your first note starts it again.' : 'Tap to play it again'); return; }
     if (listen) { showHint('Tap to hear it again'); return; }
     const sp = progressOf(song.id);
     sp.last = Date.now();
@@ -437,8 +445,6 @@ export function openPlayer(song, params, home = null) {
 
   // --- Sheets ---
   let ramp = 0;
-  let autoLoop = false; // loop was switched on by choosing bars, not by hand
-  let loopRow = null;
   function speedSheet() {
     const big = el('b.bigpct', pct(eng.speed));
     const sl = el('input.range', { type: 'range', min: 30, max: 120, step: 5, oninput: () => put(sl.value / 100) });
@@ -460,34 +466,84 @@ export function openPlayer(song, params, home = null) {
       el('div.lab', el('span', 'Piano notes from the phone'), seg([['off', 'Off'], ['other', 'Other hand'], ['all', 'Both hands']], S.notes, save('notes'), 'Piano notes')),
       toggleRow('Metronome', null, eng.opts.click, save('click')),
       toggleRow('Count-in', 'One bar of clicks before the music starts', eng.opts.countIn, save('countIn')),
-      guided ? null : (loopRow = toggleRow('Loop', 'Start again at the end', eng.opts.loop, (v) => { eng.opts.loop = v; autoLoop = false; })),
-      guided ? null : barsRow(),
+      guided ? null : toggleRow('Loop', 'Start again at the end', eng.opts.loop, (v) => { eng.opts.loop = v; }),
       toggleRow('Finger numbers', null, S.fingers, (v) => { save('fingers')(v); score.fingers = v; score.relayout(); }),
       el('div.lab', el('span', 'Space between notes'), seg([[0.8, 'Tight'], [1, 'Normal'], [1.35, 'Wide']], S.zoom, (v) => { S.zoom = v; saveSettings(); score.zoom = v; score.relayout(); }, 'Space between notes')),
       el('div.lab', el('span', 'Note names on the keys'), seg([['off', 'None'], ['c', 'Only C'], ['all', 'All']], S.names, (v) => { S.names = v; saveSettings(); keys.names = v; keys.draw(); }, 'Note names'))]);
   }
-  function barsRow() {
-    const n = comp.bars.length;
-    const opt = (sel) => comp.bars.map((b, i) => el('option', { value: i, selected: i === sel }, (b.no ? String(b.no) : 'Upbeat') + (comp.order.indexOf(b.bi) < i ? ' (repeat)' : '')));
-    const cur = [comp.barAtTick(eng.range[0] + 1), comp.barAtTick(eng.range[1] - 1)];
-    const a = el('select.field', { onchange: () => put(true) }, opt(cur[0]));
-    const b = el('select.field', { onchange: () => put(false) }, opt(cur[1]));
-    a.setAttribute('aria-label', 'From bar'); b.setAttribute('aria-label', 'To bar');
-    const put = (first) => {
-      if (+a.value > +b.value) { if (first) b.value = a.value; else a.value = b.value; }
-      const x = comp.bars[+a.value]; const z = comp.bars[+b.value];
-      const all = +a.value === 0 && +b.value === n - 1;
-      eng.setRange(x.t, z.t + z.len);
-      score.range = all ? null : [x.t, z.t + z.len];
-      if (!all) { if (!eng.opts.loop) autoLoop = true; eng.opts.loop = true; } else if (autoLoop) { eng.opts.loop = false; autoLoop = false; }
-      if (loopRow) loopRow.querySelector('input').checked = eng.opts.loop;
-      keys.fit(comp.notes.filter((m) => m.t >= x.t && m.t < z.t + z.len));
-      sync();
+  const keepOwn = () => { keepChoice(progressOf(song.id), formatBars(own), eng.speed); saveProgress(); };
+  /** Switch to something else in this song without leaving the player. */
+  function switchTo(q, play) {
+    const hash = `#/play/${song.id}${q}`;
+    const whole = !q;
+    carry = { hash, play, speed: listen ? null : eng.speed, hands: listen || (whole && guided) ? null : { ...eng.hands }, at: whole && own ? own[0] : null };
+    go(hash, true);
+  }
+  function barsSheet() {
+    if (sheetOpen()) return;
+    const was = eng.playing;
+    let left = false; // something was chosen
+    const here = comp.bars.length ? comp.bars[Math.max(0, comp.barAtTick(eng.tick + 1))].bi : 0;
+    eng.pause();
+    const n = song.bars.length;
+    let sel = new Set(own || []);
+    const pick = (q) => { left = true; switchTo(q, was); };
+    const now = own && formatBars(own);
+    const chip = (label, on, q) => { const b = el('button.chip', { type: 'button', onclick: () => pick(q) }, label); b.setAttribute('aria-pressed', String(!!on)); return b; };
+    const chips = el('div.chips',
+      chip('Whole song', !guided && !own && !listen, ''),
+      choicesOf(progressOf(song.id), n).map((x) => chip(cap(sayBars(song, parseBars(x.b, n))), x.b === now, `?bars=${x.b}`)),
+      chunks.filter((c) => !c.empty && !c.sameAs).map((c) => chip(`Part ${c.n}`, c === chunk, `?chunk=${c.n}`)));
+
+    const cells = song.bars.map((_, i) => {
+      const no = barNo(song, i);
+      const b = el(`button.cell${i === here ? '.here' : ''}`, { type: 'button', onclick: (e) => { if (slid && e.detail) return; if (!sel.delete(i)) sel.add(i); show(); } }, no ? String(no) : 'Up');
+      b.dataset.i = i;
+      b.setAttribute('aria-label', `${no ? `Bar ${no}` : 'Upbeat'}${i === here ? ', you are here' : ''}`);
+      return b;
+    });
+    const grid = el('div.cells', { role: 'group' }, cells);
+    grid.setAttribute('aria-label', 'Bars of the song');
+    // Sliding sideways takes in several bars, up and down still scrolls.
+    let slide = null;
+    let slid = false;
+    const cellAt = (e) => { const c = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.cell'); return c && grid.contains(c) ? +c.dataset.i : null; };
+    grid.addEventListener('pointerdown', (e) => {
+      if (!e.isPrimary) return;
+      slid = false;
+      const i = cellAt(e);
+      slide = i == null ? null : { i, last: i, before: new Set(sel), add: !sel.has(i) };
+    });
+    grid.addEventListener('pointermove', (e) => {
+      if (!slide || !e.isPrimary) return;
+      const i = cellAt(e);
+      if (i == null || i === slide.last) return;
+      slide.last = i;
+      slid = true;
+      sel = new Set(slide.before);
+      for (let k = Math.min(i, slide.i); k <= Math.max(i, slide.i); k++) if (slide.add) sel.add(k); else sel.delete(k);
+      show();
+    });
+    grid.addEventListener('pointerup', () => { slide = null; });
+    grid.addEventListener('pointercancel', () => { if (slide && slid) { sel = slide.before; show(); } slide = null; });
+    grid.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    const start = btn('', () => pick(`?bars=${formatBars(sel.size ? sel : [here])}`), 'grow', 'loop');
+    const clear = btn('Clear', () => { sel.clear(); show(); }, 'ghost');
+    const show = () => {
+      const ends = new Set(runs(sel).flatMap(([a, b]) => [`a${a}`, `b${b}`]));
+      cells.forEach((c, i) => { c.setAttribute('aria-pressed', String(sel.has(i))); c.classList.toggle('first', ends.has(`a${i}`)); c.classList.toggle('last', ends.has(`b${i}`)); });
+      clear.hidden = !sel.size;
+      start.lastChild.textContent = sel.size ? `Loop ${sayBars(song, [...sel])}` : `Loop ${sayBars(song, [here])}, where you are`;
     };
-    return el('div.lab', el('span', 'Only these bars'), el('div.row.tight', a, el('span.muted', 'to'), b));
+    show();
+    sheet('What to practice', [chips, el('p.muted.tight', 'Or tap any bars. Slide sideways for several.'), grid, el('div.row.stick', clear, start)], { onclose: () => {
+      if (!left && was && (!coach.listening || coach.passive)) settle().then(() => { if (node.isConnected && !sheetOpen() && !document.hidden && !eng.playing) eng.play(); });
+    } });
+    chips.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    (own ? cells[own[0]] : cells[here])?.scrollIntoView({ block: 'nearest' });
   }
   function partSheet() {
-    if (!guided) { back(`#/song/${(home || song).id}`); return; }
     eng.pause();
     const list = el('div.steps', steps.map((s, i) => el(`button.stepb${i === stepI ? '.on' : ''}${i < st.step ? '.did' : ''}`, { type: 'button', onclick: () => { box.close(); settle().then(() => { stepI = i; const ease = i < st.step ? 0 : Math.round((s.speed - s.from) * 100) / 100; st.ease = ease; st.step = i; const p = progressOf(song.id).chunks[chunk.id]; if (p && !p.done) { p.step = i; p.ease = ease; saveProgress(); } else if (!p) { progressOf(song.id).chunks[chunk.id] = { step: i, ease, v: 2, last: Date.now() }; saveProgress(); } st.status = p?.done ? st.status : 'going'; applyStep(); }); } },
       el('b', s.label), el('small', s.speed - s.from > 0.04 ? `${pct(s.from)} to ${pct(s.speed)}` : pct(s.speed)), i < st.step ? el('span', { html: icon('check', 18) }) : null)));
@@ -521,7 +577,7 @@ export function openPlayer(song, params, home = null) {
   /** What the phone itself plays: near the microphone only drums, since it could not tell its own notes from yours. */
   function arrange() {
     const shy = coach.mode === 'keep' && !coach.passive && coach.ears === 'mic' && !S.phones;
-    const style = shy ? 'beat' : S.style || (isCalm(comp) ? 'pad' : 'band');
+    const style = shy ? 'beat' : S.style || (isCalm(all) ? 'pad' : 'band');
     eng.opts.notes = listen ? 'all' : shy ? 'off' : S.notes;
     if (style !== eng.opts.style) eng.setStyle(style);
     if (eng.playing) return;
@@ -705,20 +761,17 @@ export function openPlayer(song, params, home = null) {
         keys.fit(comp.notes);
         setHands({ R: hasHand.R || !hasHand.L, L: hasHand.L });
         setSpeed(listen ? 1 : home ? 0.6 : last || goalOf(song.id));
-        const spot = +params.get('spot');
-        if (params.has('spot') && !listen && song.bars[spot]) { // one slow spot: that bar with its neighbours, round and round
-          const k = Math.max(0, comp.order.indexOf(spot));
-          const x = bar(Math.max(0, k - 1)); const z = bar(Math.min(comp.bars.length - 1, k + 1));
-          eng.setRange(x.t, z.t + z.len);
-          score.range = [x.t, z.t + z.len];
-          eng.opts.loop = autoLoop = true;
-          setSpeed(Math.min(eng.speed, 0.6));
-          keys.fit(comp.notes.filter((n) => n.t >= x.t && n.t < z.t + z.len));
-          sync();
-        }
-        showHint(listen ? 'Tap to hear the song' : 'Tap to start. Drag to move.');
+        if (own) {
+          const kept = choicesOf(progressOf(song.id), song.bars.length).find((x) => x.b === formatBars(own))?.v;
+          setSpeed(kept ? Math.max(0.3, kept) : from?.speed || Math.min(eng.speed, 0.6));
+          keepOwn();
+        } else if (from?.at != null) eng.seek(bar(Math.max(0, comp.order.indexOf(from.at))).t);
+        if (from?.hands && ['R', 'L'].some((h) => from.hands[h] && hasHand[h])) setHands({ R: from.hands.R && hasHand.R, L: from.hands.L && hasHand.L });
+        showHint(listen ? 'Tap to hear the song' : from?.at != null && eng.sec > 0 ? `Tap to go on from ${sayBars(song, [from.at])}` : own ? 'Tap to start. It loops.' : 'Tap to start. Drag to move.');
       }
-      listenNow();
+      listenNow().then(() => { // it was playing, so it goes on playing
+        if (from?.play && (!coach.listening || coach.passive) && node.isConnected && !sheetOpen() && !document.hidden && !eng.playing) eng.play();
+      });
       ro.observe(canvas);
       ro.observe(kcanvas);
       document.addEventListener('visibilitychange', onHide);
@@ -729,7 +782,8 @@ export function openPlayer(song, params, home = null) {
       cancelAnimationFrame(raf);
       eng.pause();
       lock?.release?.(); lock = null;
-      if (!guided && !listen && !home && !params.has('spot')) { (S.speeds ||= {})[song.id] = eng.speed; saveSettings(); }
+      if (own) keepOwn();
+      if (!guided && !listen && !home && !own) { (S.speeds ||= {})[song.id] = eng.speed; saveSettings(); }
       clearInterval(listening);
       if (!/^#\/play\//.test(location.hash)) { mic.close(); }
       midi.listener = null;
