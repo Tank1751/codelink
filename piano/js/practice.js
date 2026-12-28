@@ -48,6 +48,14 @@ export function pace(songId) {
   const hard = past.reduce((s, p) => s + p.hard, 0) / past.length;
   return hard >= 2 ? 0.2 : hard >= 1 ? 0.1 : hard === 0 && past.length === 3 ? -0.1 : 0;
 }
+/**
+ * Was a round good enough to go faster? About three of four notes have to be right, with few slips.
+ * near: heard by microphone while the music plays, which misses some notes of thick chords.
+ */
+export function judge(r, near = false) {
+  const clean = r.n > 0 && r.ok >= r.n * (near ? 0.7 : 0.75) - 1e-6 && r.bad <= Math.max(1, r.n * 0.2) && r.hard <= Math.max(1, r.n * 0.25);
+  return { clean, perfect: clean && !r.bad && r.ok >= r.n * 0.93 };
+}
 /** Remember where the player had to stop and look: seconds waited, per bar, newer practice counting more. */
 export function noteWaits(songId, waits) {
   if (!waits.size) return;

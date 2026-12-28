@@ -35,9 +35,9 @@ export function sayBars(song, list) {
   return `${up ? 'upbeat, ' : ''}${rs.length === 1 && rs[0][0] === rs[0][1] ? 'bar' : 'bars'} ${text}${left ? ` and ${left} more` : ''}`;
 }
 
-/** The choices used last for a song come first, each with the speed it was left at. */
-export function keepChoice(sp, bars, speed) {
+/** The choices used last for a song come first, each with the speed it was left at. known: the notes were learned already. */
+export function keepChoice(sp, bars, speed, known = false) {
   const old = (Array.isArray(sp.own) ? sp.own : []).filter((x) => x && x.b !== bars);
-  sp.own = [{ b: bars, v: Math.round(speed * 100) / 100 }, ...old].slice(0, 5);
+  sp.own = [{ b: bars, v: Math.round(speed * 100) / 100, ...(known ? { k: 1 } : {}) }, ...old].slice(0, 5);
 }
 export const choicesOf = (sp, count) => (Array.isArray(sp?.own) ? sp.own : []).filter((x) => x && typeof x.b === 'string' && parseBars(x.b, count).length && formatBars(parseBars(x.b, count)) === x.b);

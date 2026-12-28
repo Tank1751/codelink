@@ -6,7 +6,7 @@ import { ScoreView, readTheme } from './score.js';
 import { KeysView } from './keys.js';
 import { Engine } from './engine.js';
 import { Sound } from './sound.js';
-import { planOf, chunkState, markStep, speedOf, nextUp, progressOf, noteWaits, noteKey, goalOf, nextGoal, raiseGoal, mixNext } from './practice.js';
+import { planOf, chunkState, markStep, speedOf, nextUp, progressOf, noteWaits, noteKey, goalOf, nextGoal, raiseGoal, mixNext, judge } from './practice.js';
 import { saveProgress } from './store.js';
 import { chunksOf, back, go, barsText, troubleRow } from './app.js';
 import { drawPrint } from './songprint.js';
@@ -88,6 +88,9 @@ export function openPlayer(song, params, home = null) {
   const guide = el('div.guide', { hidden: !guided }, hardB, okB);
   const barsB = btn('Bars', () => barsSheet(), 'ghost slim barsb', 'loop');
   barsB.setAttribute('aria-label', 'Choose other bars');
+  // Practice: the app listens and goes faster when it went well. Free play: nobody listens, the speed stays.
+  const modeB = seg([['practice', 'Practice'], ['free', 'Free play']], S.hear === 'off' ? 'free' : 'practice', (v) => switchMode(v), 'Mode');
+  modeB.classList.add('mode');
   const strip = el('canvas.strip');
   strip.setAttribute('role', 'slider');
   strip.setAttribute('aria-label', 'Position in the song');
@@ -95,7 +98,7 @@ export function openPlayer(song, params, home = null) {
   const node = el('main.player',
     el('div.ptop', iconBtn('back', 'Back', () => back(`#/song/${(home || song).id}`)), title, guide),
     el('div.pscore', canvas, count, ladder, hint),
-    el('div.prow', strip, home ? null : barsB),
+    el('div.prow', listen ? null : modeB, strip, home ? null : barsB),
     el('div.pctl', el('div.grp.hands', lh, rh), el('div.grp.trans', prevB, playB, nextB), el('div.grp.more', moreB), el('div.grp.spd', slowerB, speedB, fasterB), el('div.grp.tog', bandB, clickB, listen ? null : hearB)),
     kcanvas);
   if (guided) node.classList.add('guided');
@@ -234,9 +237,11 @@ export function openPlayer(song, params, home = null) {
     eng.setSpeed(Math.max(0.2, Math.min(1.5, Math.round(v * 100) / 100)));
     sync();
   }
+  let byHandSpeed = false;
   /** Chosen by hand: climbing goes on from there. */
   function ownSpeed(v) {
     setSpeed(v);
+    byHandSpeed = true;
     if (!guided || learned() || steps[stepI].faster) return;
     st.ease = Math.max(0, Math.round((steps[stepI].speed - eng.speed) * 100) / 100);
     const p = progressOf(song.id).chunks[chunk.id];
@@ -254,6 +259,7 @@ export function openPlayer(song, params, home = null) {
     speedB.textContent = pct(eng.speed);
     for (const [b, h] of [[lh, 'L'], [rh, 'R']]) { b.setAttribute('aria-pressed', String(!!eng.hands[h])); b.disabled = !hasHand[h]; }
     node.classList.toggle('waits', eng.opts.wait);
+    modeB.set(S.hear === 'off' ? 'free' : 'practice');
     for (const [b, on] of [[bandB, eng.opts.backing], [clickB, eng.opts.click], [hearB, coach.listening && !coach.passive]]) b.setAttribute('aria-pressed', String(!!on));
     title.replaceChildren(el('b', guided ? steps[stepI]?.label || '' : own ? cap(sayBars(song, own)) : song.title),
       el('small', guided ? (mixing ? `Mix, part ${chunk.n}` : `Part ${chunk.n}, step ${stepI + 1}/${steps.length}`) : home ? 'Tricky keys, a new tune each time' : own ? song.title : song.composer || 'Whole song'));
@@ -310,7 +316,9 @@ export function openPlayer(song, params, home = null) {
     awake();
     sync();
   };
-  eng.on.speed = () => (ramp && !(guided && S.climb && coach.listening) && eng.speed < ramp - 0.001 ? Math.min(ramp, Math.round((eng.speed + 0.05) * 100) / 100) : 0);
+  /** The app listens and decides about the speed. */
+  const judging = () => S.climb && coach.listening && !coach.passive;
+  eng.on.speed = () => (ramp && !judging() && eng.speed < ramp - 0.001 ? Math.min(ramp, Math.round((eng.speed + 0.05) * 100) / 100) : 0);
   eng.on.blocked = () => { toast('The sound could not start. Close other apps that play sound, then tap again.', 4500); sync(); };
   sound.onlost = () => { if (eng.playing) { eng.pause(); showHint('Paused. Tap to go on.'); } };
   mic.onlost = () => {
@@ -346,16 +354,22 @@ export function openPlayer(song, params, home = null) {
     sp.plays = (sp.plays || 0) + 1;
     saveProgress();
     const next = nextUp(song.id, chunks);
-    const more = !next && eng.speed >= goalOf(song.id) - 0.001 ? nextGoal(song.id) : 0; // everything is known at this speed
+    const goal = goalOf(song.id);
+    // Heard from start to end: it decides whether the next time is faster.
+    const heard = judging() && last && last.n >= eng.targetsFrom(eng.startSec).length * 0.9 ? judge(last, coach.ears === 'mic' && !eng.opts.wait) : null;
+    const played = eng.speed;
+    const up = heard?.clean && !eng.opts.wait && eng.speed < goal - 0.001 ? Math.min(goal, eng.speed + (heard.perfect ? 0.1 : 0.05)) : 0;
+    const more = !next && eng.speed >= goal - 0.001 && (!heard || heard.clean) ? nextGoal(song.id) : 0; // everything is known at this speed
     const again = () => { s.close(); settle().then(() => { if (!coach.listening) eng.play(); else showHint('Your first note starts it.'); }); };
     onHigh = again;
+    if (up) setSpeed(up);
     const s = sheet('Played to the end', [
-      el('p.muted', eng.opts.wait ? 'Every note found. Now try it without waiting, at a slow speed.' : `That was ${pct(eng.speed)} speed${more ? `. You know the whole song at this speed, so the parts can now go up to ${pct(more)}.` : eng.speed < 1 ? '. Ready for a little faster?' : eng.speed > 1 ? ', faster than the real thing. Well done.' : ', full speed. Well done.'}`),
+      el('p.muted', eng.opts.wait ? 'Every note found. Now try it without waiting, at a slow speed.' : `That was ${pct(played)} speed${up ? `. Most notes were right, so it goes up to ${pct(up)}.` : heard && !heard.clean ? '. It gets faster once about three of four notes are right.' : more ? `. You know the whole song at this speed, so the parts can now go up to ${pct(more)}.` : eng.speed < 1 ? '. Ready for a little faster?' : eng.speed > 1 ? ', faster than the real thing. Well done.' : ', full speed. Well done.'}`),
       judged(),
       highNote(),
-      btn('Play again', again, 'wide', 'play'),
+      btn(up ? `Play again at ${pct(up)}` : 'Play again', again, 'wide', 'play'),
       more ? btn(`Bring the parts up to ${pct(more)}`, () => { raiseGoal(song.id); const c = nextUp(song.id, chunks); if (c) openPart(c); else again(); }, 'ghost wide') : null,
-      eng.opts.wait ? btn('Play without waiting', () => { s.close(); settle().then(() => setHear(coach.ears ? 'keep' : 'off')); }, 'ghost wide') : eng.speed < 1 ? btn(`Try ${pct(Math.min(1, eng.speed + 0.05))}`, () => { setSpeed(Math.min(1, eng.speed + 0.05)); again(); }, 'ghost wide') : null,
+      eng.opts.wait ? btn('Play without waiting', () => { s.close(); settle().then(() => { if (!judging() || S.hear !== 'wait') return setHear(coach.ears ? 'keep' : 'off'); known = 2; asked = false; arrange(); sync(); showHint('Your first note starts it.'); }); }, 'ghost wide') : up ? btn(`Stay at ${pct(played)}`, () => { setSpeed(played); again(); }, 'ghost wide') : heard ? null : eng.speed < 1 ? btn(`Try ${pct(Math.min(1, eng.speed + 0.05))}`, () => { setSpeed(Math.min(1, eng.speed + 0.05)); again(); }, 'ghost wide') : null,
       next ? btn('Practice in parts', () => openPart(next), 'ghost wide') : null,
       troubleRow(song, comp)], { onclose: () => { onHigh = null; } });
   };
@@ -456,7 +470,7 @@ export function openPlayer(song, params, home = null) {
     const by = (d) => put(Math.max(0.3, Math.min(1.2, Math.round((eng.speed + d) * 20) / 20)));
     bpm.textContent = `${Math.round(song.tempo * eng.speed)} beats per minute`;
     sheet('Speed', [el('div.speedbig', big, bpm), el('div.row', btn('5% slower', () => by(-0.05), 'ghost grow', 'minus'), btn('5% faster', () => by(0.05), 'ghost grow', 'plus')), chips, sl,
-      toggleRow('Speed up every round', 'Adds 5% each time a loop repeats, up to full speed', !!ramp, (v) => { ramp = v ? 1 : 0; if (v && !eng.opts.loop) { eng.opts.loop = true; toast('Loop is on'); } })]);
+      toggleRow('Speed up every round', S.hear !== 'off' && S.climb ? 'Only for Free play. In Practice it gets faster when you play well.' : 'Adds 5% each time a loop repeats, up to full speed', !!ramp, (v) => { ramp = v ? 1 : 0; if (v && !eng.opts.loop) { eng.opts.loop = true; toast('Loop is on'); } })]);
   }
   function moreSheet() {
     const save = (k) => (v) => { S[k] = v; if (k in eng.opts) eng.opts[k] = v; saveSettings(); arrange(); sync(); };
@@ -471,7 +485,8 @@ export function openPlayer(song, params, home = null) {
       el('div.lab', el('span', 'Space between notes'), seg([[0.8, 'Tight'], [1, 'Normal'], [1.35, 'Wide']], S.zoom, (v) => { S.zoom = v; saveSettings(); score.zoom = v; score.relayout(); }, 'Space between notes')),
       el('div.lab', el('span', 'Note names on the keys'), seg([['off', 'None'], ['c', 'Only C'], ['all', 'All']], S.names, (v) => { S.names = v; saveSettings(); keys.names = v; keys.draw(); }, 'Note names'))]);
   }
-  const keepOwn = () => { keepChoice(progressOf(song.id), formatBars(own), eng.speed); saveProgress(); };
+  let ownKnown = false; // the notes of these bars were learned before
+  const keepOwn = () => { keepChoice(progressOf(song.id), formatBars(own), eng.speed, ownKnown); saveProgress(); };
   /** Switch to something else in this song without leaving the player. */
   function switchTo(q, play) {
     const hash = `#/play/${song.id}${q}`;
@@ -581,44 +596,53 @@ export function openPlayer(song, params, home = null) {
     eng.opts.notes = listen ? 'all' : shy ? 'off' : S.notes;
     if (style !== eng.opts.style) eng.setStyle(style);
     if (eng.playing) return;
-    if (coach.mode === 'wait' && S.climb && guided && !fresh()) coach.set('keep');
-    else if (coach.mode === 'keep' && !coach.passive && S.hear === 'wait' && (!guided || !S.climb || fresh())) coach.set('wait'); else return;
+    if (coach.mode === 'wait' && S.climb && !fresh()) coach.set('keep');
+    else if (coach.mode === 'keep' && !coach.passive && S.hear === 'wait' && (!S.climb || fresh())) coach.set('wait'); else return;
     arrange();
   }
-  /** A step not begun yet: the notes come first, so the music waits. */
-  const fresh = () => { const s = steps[stepI]; return known < 2 && (asked || (!learned() && !s.link && !s.faster && eng.speed <= s.from + 0.001)); };
+  /** Something new: the notes come first, so the music waits. */
+  const fresh = () => {
+    if (home) return true;
+    if (known >= 2) return false;
+    if (asked) return true;
+    if (own) return !ownKnown;
+    if (!guided) return chunks.some((c) => !c.empty && !c.sameAs && !['done', 'due', 'faster'].includes(chunkState(song.id, c, planOf(song.id, c, chunks)).status));
+    const s = steps[stepI];
+    return !learned() && !s.link && !s.faster && eng.speed <= s.from + 0.001;
+  };
 
   /** A round is over; the app has listened. */
   function played(r) {
     if (!node.isConnected) return;
     last = r;
     if (r.n < 2 || r.part || coach.passive) return;
-    // In thick chords the microphone hears less, which is not the player's fault.
-    const clean = r.ok >= r.n * (coach.ears === 'mic' && coach.mode === 'keep' ? 0.72 : 0.8) && r.bad <= Math.max(1, r.n * 0.12) && r.hard <= Math.max(1, r.n * 0.2);
-    const perfect = clean && !r.bad && r.ok >= r.n * 0.93;
+    const { clean, perfect } = judge(r, coach.ears === 'mic' && coach.mode === 'keep');
+    const right = `${r.ok} of ${r.n} right`;
     if (home) { if (clean && ++known >= 3) { eng.pause(); drillDone(); } return; }
     if (!S.climb) return;
-    if (!guided) { // bars looped by hand climb too
-      if (!eng.opts.loop || coach.mode !== 'keep' || ramp) return;
+    if (!guided && !eng.opts.loop) return; // the end of the song has its own say
+    if (coach.mode === 'wait') { // learning the notes
+      if (S.hear !== 'wait') return;
+      if (!clean) { toast(`${right} at once. Once more.`, 1600); return; }
+      if (++known < 2) { toast('No slips. Once more like that.', 1600); return; }
+      eng.pause();
+      eng.seek(eng.range[0]);
+      if (own && !ownKnown) { ownKnown = true; if (!byHandSpeed) setSpeed(Math.min(eng.speed, 0.5)); keepOwn(); }
+      arrange(); sync();
+      showHint(`You know the notes. Now it keeps going, at ${pct(eng.speed)}.`);
+      return;
+    }
+    if (!guided) { // bars of one's own climb too
       if (clean) rough = 0;
       const v = clean ? Math.min(goalOf(song.id), eng.speed + (perfect ? 0.1 : 0.05)) : r.bad >= r.n * 0.35 && ++rough >= 2 ? Math.max(0.3, eng.speed - 0.05) : eng.speed;
-      if (Math.abs(v - eng.speed) < 0.01 || (clean && v < eng.speed)) return;
+      if (Math.abs(v - eng.speed) < 0.01 || (clean && v < eng.speed)) { toast(clean ? `${right}, at your goal` : `${right}. Once more at ${pct(eng.speed)}.`, 1600); return; }
       rough = 0;
       setSpeed(v);
       toast(clean ? `Well played. Now ${pct(eng.speed)}` : `Slower: ${pct(eng.speed)}. Take your time.`, 1600);
       return;
     }
-    if (coach.mode === 'wait') {
-      if (S.hear !== 'wait' || !clean) return;
-      if (++known < 2) { toast('No slips. Once more like that.', 1600); return; }
-      eng.pause();
-      eng.seek(eng.range[0]);
-      arrange(); sync();
-      showHint(`You know the notes. Now it keeps going, at ${pct(eng.speed)}.`);
-      return;
-    }
-    if (clean) { rough = 0; if (st.status !== 'done' || mixing) rate(perfect ? 'leap' : 'up'); return; }
-    if (r.bad >= r.n * 0.35 && ++rough >= 2 && eng.speed > 0.3) rate('down');
+    if (clean) { rough = 0; if (st.status !== 'done' || mixing) rate(perfect ? 'leap' : 'up'); else toast(`${right}, at your goal`, 1600); return; }
+    if (r.bad >= r.n * 0.35 && ++rough >= 2 && eng.speed > 0.3) rate('down'); else toast(`${right}. Once more at ${pct(eng.speed)}.`, 1600);
   }
   function drillDone() {
     vibrate([15, 60, 25]);
@@ -655,27 +679,45 @@ export function openPlayer(song, params, home = null) {
     if (S.hear !== 'off' && !document.fullscreenElement && navigator.userActivation?.isActive !== false) goBig(); // no tap on Play will come
     if (S.hear !== 'off' && !eng.playing) showHint(coach.mode === 'wait' ? 'Play the first note. The music waits for you.' : 'Play the first note to start, or tap for a count-in.');
   }
-  async function setHear(mode) {
+  async function setHear(mode, picked = true) {
     if (opening) return;
     eng.pause();
     S.hear = mode;
+    if (mode !== 'off') S.practice = mode;
     S.micKnown = true;
     known = 0;
-    asked = mode === 'wait';
+    asked = picked && mode === 'wait';
     coach.set('off');
     saveSettings();
     await listenNow(true);
     saveSettings();
   }
+  /** One tap between Practice and Free play. */
+  async function switchMode(v) {
+    const was = eng.playing;
+    if (opening || (v === 'free') === (S.hear === 'off')) { sync(); return; }
+    await setHear(v === 'free' ? 'off' : S.practice, false);
+    if (!node.isConnected) return;
+    sync();
+    if (S.hear === 'off') {
+      hint.hidden = true;
+      if (v === 'free') toast('Free play. Nobody listens and the speed stays.', 2200);
+      if (v === 'free' && was && !sheetOpen() && !eng.playing) eng.play();
+      return;
+    }
+    if (!coach.listening) return;
+    if (eng.opts.loop) eng.seek(eng.range[0]); // only whole rounds count
+    toast(!S.climb ? 'Practice. The app listens to you.' : coach.mode === 'wait' ? 'Practice. First it waits while you learn the notes.' : 'Practice. It gets faster when most notes are right.', 2600);
+  }
   function hearSheet() {
     const note = el('p.muted.tight');
-    const say = () => { note.textContent = { off: 'The app does not listen. The music just plays.', wait: 'The music stops at each note and goes on when you play it. Take all the time you need.', keep: `The music keeps going. Right notes turn green, wrong ones red.${midi.name || S.phones ? '' : ' Only drums play along, so the phone does not hear itself.'}` }[S.hear]; };
+    const say = () => { note.textContent = { off: 'Nobody listens. The music just plays, at the speed you choose.', wait: `Practice: the music stops at each note and goes on when you play it.${S.climb ? ' Once you know the notes it keeps going and gets faster.' : ' Take all the time you need.'}`, keep: `Practice: the music keeps going from the start. Right notes turn green, wrong ones red.${midi.name || S.phones ? '' : ' Only drums play along, so the phone does not hear itself.'}` }[S.hear]; };
     const size = { 49: 49, 61: 61, 76: 76, 88: 88 }[S.keysSize] || 61;
     say();
-    const modes = seg([['off', 'Off'], ['wait', 'Waits'], ['keep', 'Keeps going']], S.hear, async (v) => { await setHear(v); modes.set(S.hear); say(); }, 'Listen to me');
+    const modes = seg([['off', 'Free play'], ['wait', 'Waits first'], ['keep', 'Keeps going']], S.hear, async (v) => { await setHear(v); modes.set(S.hear); say(); }, 'Listen to me');
     sheet('Listen to me', [modes, note,
       S.hear === 'off' && !midi.name ? el('p.muted.tight', 'The phone listens through its microphone, so put it close to the piano. Nothing is recorded or sent anywhere.') : null,
-      toggleRow('Climb by itself', 'In practice parts: first it waits while you learn the notes. After two clean rounds it loops and gets faster each time you play it well.', S.climb, (v) => { S.climb = v; saveSettings(); eng.pause(); if (S.hear !== 'off') coach.set(S.hear); arrange(); sync(); }),
+      toggleRow('Faster when it goes well', 'When about three of four notes are right, the next round is a little faster. If not, the speed stays.', S.climb, (v) => { S.climb = v; saveSettings(); say(); eng.pause(); if (S.hear !== 'off') coach.set(S.hear); arrange(); sync(); }),
       toggleRow('Speed keys', coach.keys.length || !comp.notes.some((n) => n.midi >= speedKeys(size)[1]) ? 'Highest key of your piano: 5% faster. The white key below it: 5% slower.' : 'Off for this song, because it uses your highest keys itself.', S.speedKeys, (v) => { S.speedKeys = v; saveSettings(); listenNow(); }),
       toggleRow('I use headphones', 'Then the whole band can play along while it listens', S.phones, (v) => { S.phones = v; saveSettings(); eng.pause(); arrange(); say(); }),
       el('div.lab', el('span', 'How exact the microphone is'), seg([['easy', 'Easy'], ['normal', 'Normal'], ['strict', 'Strict']], S.strict, (v) => { S.strict = v; saveSettings(); mic.strictness(v); }, 'How exact')),
@@ -762,7 +804,9 @@ export function openPlayer(song, params, home = null) {
         setHands({ R: hasHand.R || !hasHand.L, L: hasHand.L });
         setSpeed(listen ? 1 : home ? 0.6 : last || goalOf(song.id));
         if (own) {
-          const kept = choicesOf(progressOf(song.id), song.bars.length).find((x) => x.b === formatBars(own))?.v;
+          const old = choicesOf(progressOf(song.id), song.bars.length).find((x) => x.b === formatBars(own));
+          const kept = old?.v;
+          ownKnown = !!old?.k;
           setSpeed(kept ? Math.max(0.3, kept) : from?.speed || Math.min(eng.speed, 0.6));
           keepOwn();
         } else if (from?.at != null) eng.seek(bar(Math.max(0, comp.order.indexOf(from.at))).t);
