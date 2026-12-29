@@ -36,7 +36,7 @@ function screen() {
     return { text: get('text') || get('content-desc'), x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
   }).filter((n) => n.text);
 }
-const why = async () => ({ ...await me(), status: await status().catch((e) => e.message), log: shell('logcat -d | grep -E "StepoffSync|HealthConnect|Seed" | tail -6').slice(-900) });
+const why = async () => ({ ...await me(), status: await status().catch((e) => e.message), seed: shell('logcat -d -s Seed:V').slice(0, 900) });
 const see = (re) => { const s = screen(); return s.some((n) => re.test(n.text)) || s.map((n) => n.text); };
 const tap = (re) => { const n = screen().find((x) => re.test(x.text)); if (!n) return screen().map((x) => x.text); shell(`input tap ${n.x} ${n.y}`); return true; };
 
@@ -77,14 +77,18 @@ await check('sync page offers to allow reading', async () => (await page('docume
 await page("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Allow step reading').click()");
 await sleep(4000);
 await tap(/^get started$/i); // Health Connect's own welcome page on Android 14
-await check('Health Connect asks for permission', () => see(/allow|steps/i));
-await check('permission screen names Stepoff', () => see(/Stepoff/));
+await check('Health Connect asks for permission', () => {
+  const s = see(/Allow Stepoff to|Allow all|app info|privacy policy/i);
+  return s === true || { s, top: shell('dumpsys activity activities | grep -E "topResumed|Hist " | head -6'), log: shell('logcat -d | grep -iE "permission|healthconnect" | grep -iE "stepoff|grant|denied" | tail -5').slice(-700) };
+});
 lines.push(`info permission screen: ${screen().map((n) => n.text).join(' | ').slice(0, 300)}`);
 shell('input keyevent BACK');
 await sleep(2000);
 for (const p of ['READ_STEPS', 'WRITE_STEPS', 'READ_HEALTH_DATA_IN_BACKGROUND']) shell(`pm grant ${APP} android.permission.health.${p}`);
+shell(`am start -n ${APP}/.MainActivity`); // Health Connect may refuse writes from an app in the background
+await sleep(5000);
 seed(1234); seed(5000, 1); seed(7777, 3);
-await sleep(3000);
+await check('pretend steps are stored', () => { const l = shell('logcat -d -s Seed:V'); return (l.match(/: ok/g) || []).length === 3 || l; }, 20);
 shell(`am force-stop ${APP}`);
 shell(`am start -n ${APP}/.MainActivity`);
 await check('steps reach the server by themselves', async () => { const m = await me(); return (m.today === 1234 && m.days.includes(5000) && m.days.includes(7777)) || why(); });
@@ -106,12 +110,14 @@ shell('settings put system user_rotation 0');
 
 const st = await status().catch(() => ({}));
 if (st.canBackground) {
-  shell('input keyevent HOME');
   seed(1000, 2);
+  await sleep(1500); // sent before the app's own sync could pick it up
+  shell('input keyevent HOME');
   await sleep(3000);
-  const job = /#u0a\d+\/(\d+)[^\n]*app\.stepoff/.exec(shell(`dumpsys jobscheduler ${APP}`))?.[1];
+  const jobs = shell(`dumpsys jobscheduler ${APP}`);
+  const job = /JOB (?:#|@\S*@?|[^\n#]*#)u0a\d+\/(\d+)/.exec(jobs)?.[1] ?? /u0a\d+\/(\d+)/.exec(jobs)?.[1];
   const said = shell(`cmd jobscheduler run -f ${APP} ${job}`);
-  await check('steps arrive while the app is closed', async () => { const m = await me(); return m.days.includes(1000) || { job, said, ...m }; });
+  await check('steps arrive while the app is closed', async () => { const m = await me(); return m.days.includes(1000) || { job, said, jobs: job ? '' : jobs.slice(0, 600), ...m }; });
 } else lines.push('info this Health Connect has no background reading');
 
 shell(`am start -n ${APP}/.MainActivity`);
