@@ -74,9 +74,18 @@ await check('content stays clear of the status bar', async () => (await page('in
 
 await page("location.hash = '#sync'");
 await check('sync page offers to allow reading', async () => (await page('document.body.innerText')).includes('Allow step reading'));
-await page("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Allow step reading').click()");
-await sleep(4000);
-await tap(/^get started$/i); // Health Connect's own welcome page on Android 14
+const askAccess = async () => {
+  await page("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Allow step reading').click()");
+  await sleep(5000);
+  await tap(/^get started$/i); // Health Connect's own welcome page on Android 14
+  await sleep(2000);
+  return see(/Allow Stepoff to|Allow all|app info|privacy policy/i) === true;
+};
+if (!await askAccess()) {
+  lines.push(`info first permission screen closed by itself; crash log: ${shell('logcat -d -b crash').slice(0, 1800)}`);
+  lines.push(`info why its process ended: ${shell('logcat -d | grep -iE "Killing|has died|am_kill|am_proc_died|force.?stop|installPackage" | grep -iE "health|stepoff" | tail -5').slice(0, 900)}`);
+  await askAccess();
+}
 await check('Health Connect asks for permission', async () => {
   const s = see(/Allow Stepoff to|Allow all|app info|privacy policy/i);
   return s === true || { s, top: shell('dumpsys activity activities | grep -E "topResumed|Hist " | head -6'), log: shell(`logcat -d --pid=$(pidof ${APP}) | grep -vE 'chromium|cr_|WebView|Choreo' | tail -12 | cut -c1-260`), starts: shell('logcat -d | grep -E "START u0|GrantPermission|HealthConnectPerm|PermissionsActivity" | tail -8 | cut -c1-330'), access: await status() };
@@ -115,9 +124,9 @@ if (st.canBackground) {
   shell('input keyevent HOME');
   await sleep(3000);
   const jobs = shell(`dumpsys jobscheduler ${APP}`);
-  const job = /JOB (?:#|@\S*@?|[^\n#]*#)u0a\d+\/(\d+)/.exec(jobs)?.[1] ?? /u0a\d+\/(\d+)/.exec(jobs)?.[1];
-  const said = shell(`cmd jobscheduler run -f ${APP} ${job}`);
-  await check('steps arrive while the app is closed', async () => { const m = await me(); return m.days.includes(1000) || { job, said, jobs: job ? '' : jobs.slice(0, 600), ...m }; });
+  const job = /JOB [^\n]*u0a\d+\/(\d+)[^\n]*stepoff/.exec(jobs)?.[1];
+  const said = shell(`cmd jobscheduler run -f -n androidx.work.systemjobscheduler ${APP} ${job}`);
+  await check('steps arrive while the app is closed', async () => { const m = await me(); return m.days.includes(1000) || { job, said, jobs: jobs.split('\n').filter((l) => /stepoff/.test(l)).slice(0, 8), ...m }; });
 } else lines.push('info this Health Connect has no background reading');
 
 shell(`am start -n ${APP}/.MainActivity`);

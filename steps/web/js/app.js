@@ -202,7 +202,11 @@ async function start() {
 }
 
 addEventListener('hashchange', () => (/^#(join|me)=/.test(location.hash) ? start() : (closeSheets(), draw())));
-addEventListener('stepoff-native', () => { if (route().page === 'sync') draw(); });
+let synced = native ? nativeStatus()?.lastSync : 0;
+addEventListener('stepoff-native', (e) => {
+  if (route().page === 'sync') draw();
+  if (e.detail.lastSync !== synced) { synced = e.detail.lastSync; load(); } // new steps were just sent
+});
 addEventListener('stepoff-sources', (e) => showSources(e.detail));
 addEventListener('online', load);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
