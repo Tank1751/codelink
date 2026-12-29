@@ -175,7 +175,10 @@ for (const round of [1, 2, 3, 4]) {
 }
 adb('reverse', 'tcp:8790', 'tcp:8790');
 
-const crash = shell('logcat -d -b crash').split('\n').filter((l) => l.includes(APP) || /FATAL EXCEPTION/.test(l));
-if (crash.length) { failed++; lines.push(`FAIL crashes: ${shell('logcat -d -b crash').slice(-1500)}`); }
+// Only Stepoff's own crashes count; tools such as uiautomator sometimes crash too, which is just mentioned.
+const crashes = shell('logcat -d -b crash').split(/(?=^.*(?:FATAL EXCEPTION|\*\*\* \*\*\* \*\*\*))/m).filter((c) => /FATAL EXCEPTION|\*\*\* \*\*\*/.test(c));
+const ours = crashes.filter((c) => c.includes(`Process: ${APP},`) || c.includes(`>>> ${APP} <<<`));
+if (ours.length) { failed++; lines.push(`FAIL Stepoff crashed: ${ours.join('\n').slice(0, 3000)}`); }
+if (crashes.length > ours.length) lines.push(`info other programs crashed: ${crashes.find((c) => !ours.includes(c)).slice(0, 700)}`);
 note(failed ? 'error' : 'notice', lines.join('\n'));
 process.exit(failed ? 1 : 0);

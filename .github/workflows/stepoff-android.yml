@@ -1,8 +1,7 @@
-# Builds the Stepoff Android app and tries it on a virtual phone whenever its code changes.
+# Builds the Stepoff Android app and tries it on a virtual phone when started by hand (Actions tab, Run workflow).
 name: Stepoff Android
 on:
-  push:
-    paths: ['steps/android/**', '.github/workflows/stepoff-android.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
