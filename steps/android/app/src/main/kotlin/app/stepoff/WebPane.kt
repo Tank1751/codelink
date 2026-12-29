@@ -87,6 +87,11 @@ class WebPane(
         }
     }
 
+    /** Sets what retry() will open. */
+    fun remember(url: String) {
+        address = url
+    }
+
     fun retry() {
         address?.let(::open)
     }

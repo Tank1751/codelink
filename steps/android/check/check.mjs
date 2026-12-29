@@ -1,0 +1,126 @@
+// Drives the real app on an emulator: group link, page, step reading, background sync.
+// Needs a running emulator, the shrunk debug APK, and "npm start -- --port 8790" with an empty database.
+import { execFileSync } from 'node:child_process';
+
+const SERVER = 'http://localhost:8790';
+const APP = 'app.stepoff';
+const adb = (...a) => execFileSync('adb', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
+const shell = (cmd) => { try { return adb('shell', cmd); } catch (e) { return `${e.stdout || ''}${e.stderr || ''}`; } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const note = (kind, text) => console.log(process.env.GITHUB_ACTIONS ? `::${kind}::${text.replace(/\r?\n/g, ' ~ ')}` : text);
+
+let failed = 0;
+const lines = [];
+async function check(name, test, seconds = 40) {
+  let last;
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(1000)) {
+    try { last = await test(); if (last === true) break; } catch (e) { last = e.message; }
+  }
+  if (last !== true) failed++;
+  lines.push(`${last === true ? 'ok' : 'FAIL'} ${name}${last === true ? '' : `: ${JSON.stringify(last)?.slice(0, 400)}`}`);
+  console.log(lines.at(-1));
+}
+
+async function api(path, body, token) {
+  const r = await fetch(`${SERVER}/api/${path}`, {
+    method: body ? 'POST' : 'GET', headers: token ? { authorization: `Bearer ${token}` } : {}, body: body && JSON.stringify(body),
+  });
+  return r.json();
+}
+
+function screen() {
+  shell('uiautomator dump /data/local/tmp/ui.xml');
+  return [...shell('cat /data/local/tmp/ui.xml').matchAll(/<node [^>]*>/g)].map(([n]) => {
+    const get = (k) => new RegExp(` ${k}="([^"]*)"`).exec(n)?.[1] || '';
+    const [x1, y1, x2, y2] = get('bounds').match(/\d+/g).map(Number);
+    return { text: get('text') || get('content-desc'), x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
+  }).filter((n) => n.text);
+}
+const see = (re) => { const s = screen(); return s.some((n) => re.test(n.text)) || s.map((n) => n.text); };
+const tap = (re) => { const n = screen().find((x) => re.test(x.text)); if (!n) return screen().map((x) => x.text); shell(`input tap ${n.x} ${n.y}`); return true; };
+
+async function page(expression) {
+  const pid = shell(`pidof ${APP}`).trim();
+  adb('forward', 'tcp:9333', `localabstract:webview_devtools_remote_${pid}`);
+  const [target] = await (await fetch('http://localhost:9333/json')).json();
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  try {
+    return await new Promise((resolve, reject) => {
+      setTimeout(() => reject(new Error('page did not answer')), 15000);
+      ws.onerror = () => reject(new Error('no connection to the page'));
+      ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+      ws.onmessage = (m) => { const { result } = JSON.parse(m.data); resolve(result.exceptionDetails ? `threw ${result.exceptionDetails.exception?.description}` : result.result.value); };
+    });
+  } finally { ws.close(); }
+}
+const seed = (steps, ago = 0) => shell(`am broadcast -n ${APP}/.Seed --ei steps ${steps} --ei ago ${ago}`);
+const open = (link) => shell(`am start -a android.intent.action.VIEW -d 'stepoff://open?u=${encodeURIComponent(link)}'`);
+const status = () => page('JSON.parse(StepoffNative.status())');
+
+adb('reverse', 'tcp:8790', 'tcp:8790');
+const { token } = await api('create', { group: 'Robots', name: 'Droid', tz: 'UTC' });
+const me = async () => { const s = await api('state', null, token); const m = s.members[0]; return { source: s.me.source, today: m.days[s.today]?.s, days: Object.values(m.days).map((d) => d.s), invite: s.group.invite }; };
+
+shell(`am start -n ${APP}/.MainActivity`);
+await check('first start asks for a link', () => see(/invite|link/i));
+open(`${SERVER}/#me=${token}`);
+await check('a link from outside asks first', () => see(/Open this group/));
+await check('open the group', () => tap(/^open$/i));
+await check('the page loads and is signed in', async () => (await page('document.body.innerText')).includes('Robots') || page('document.body.innerText'));
+await check('the page can talk to the app', async () => { const s = await status(); return (s.health === 'ok' && s.canRead === false && s.connected === true) || s; });
+await check('content stays clear of the status bar', async () => (await page('innerHeight')) > 300);
+
+await page("location.hash = '#sync'");
+await check('sync page offers to allow reading', async () => (await page('document.body.innerText')).includes('Allow step reading'));
+await page("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Allow step reading').click()");
+await check('Health Connect asks for permission', () => see(/allow|steps/i));
+await check('permission screen names Stepoff', () => see(/Stepoff/));
+lines.push(`info permission screen: ${screen().map((n) => n.text).join(' | ').slice(0, 300)}`);
+shell('input keyevent BACK');
+await sleep(2000);
+for (const p of ['READ_STEPS', 'WRITE_STEPS', 'READ_HEALTH_DATA_IN_BACKGROUND']) shell(`pm grant ${APP} android.permission.health.${p}`);
+seed(1234); seed(5000, 1); seed(7777, 3);
+await sleep(3000);
+shell(`am force-stop ${APP}`);
+shell(`am start -n ${APP}/.MainActivity`);
+await check('steps reach the server by themselves', async () => { const m = await me(); return (m.today === 1234 && m.days.includes(5000) && m.days.includes(7777)) || m; });
+await check('still signed in after a restart', async () => (await page('document.body.innerText')).includes('Robots'));
+lines.push(`info status: ${JSON.stringify(await status())}`);
+
+await page("location.hash = '#sync'");
+await check('the page lists where steps come from', async () => { const t = await page("document.getElementById('sources')?.innerText"); return /Stepoff/.test(t) || t; });
+await page(`StepoffNative.setSource('${APP}')`);
+await check('a chosen source is used', async () => { const m = await me(); return m.source === 'Stepoff' || m; });
+
+await page("location.hash = '#today'");
+await sleep(500);
+await page("document.querySelector('.day').click()");
+await check('a sheet opens', () => page("!!document.querySelector('dialog[open]')"));
+shell('input keyevent BACK');
+await check('Back closes the sheet and stays on the page', async () => (await page("!document.querySelector('dialog') && location.hash")) === '#today' || page('location.hash'));
+
+shell('settings put system accelerometer_rotation 0; settings put system user_rotation 1');
+await check('survives turning the phone', async () => (await page('innerWidth > innerHeight && document.body.innerText.includes("Robots")')));
+shell('settings put system user_rotation 0');
+
+const st = await status();
+if (st.canBackground) {
+  shell('input keyevent HOME');
+  seed(1000, 2);
+  await sleep(3000);
+  const job = /#u0a\d+\/(\d+)[^\n]*app\.stepoff/.exec(shell(`dumpsys jobscheduler ${APP}`))?.[1];
+  const said = shell(`cmd jobscheduler run -f ${APP} ${job}`);
+  await check('steps arrive while the app is closed', async () => { const m = await me(); return m.days.includes(1000) || { job, said, ...m }; });
+} else lines.push('info this Health Connect has no background reading');
+
+shell(`am start -n ${APP}/.MainActivity`);
+adb('reverse', '--remove', 'tcp:8790');
+shell(`am force-stop ${APP}`);
+shell(`am start -n ${APP}/.MainActivity`);
+await check('without the server it still opens or says so', () => see(/Robots|Can't load your group|No connection/));
+adb('reverse', 'tcp:8790', 'tcp:8790');
+
+const crash = shell('logcat -d -b crash').split('\n').filter((l) => l.includes(APP) || /FATAL EXCEPTION/.test(l));
+if (crash.length) { failed++; lines.push(`FAIL crashes: ${shell('logcat -d -b crash').slice(-1500)}`); }
+note(failed ? 'error' : 'notice', lines.join('\n'));
+process.exit(failed ? 1 : 0);

@@ -90,7 +90,10 @@ class MainActivity : ComponentActivity(), Bridge.Host, WebPane.Listener {
 
         val origin = settings.origin
         if (origin == null) show(Screen.SETUP)
-        if (origin != null && link?.origin != origin) openInWeb(restored ?: "$origin/")
+        if (origin != null && link?.origin != origin) {
+            if (pageKeepsCrashing) web.remember(restored ?: "$origin/") else openInWeb(restored ?: "$origin/")
+            if (pageKeepsCrashing) onPageFailed(serverProblem = true)
+        }
         link?.let(::onDeepLink)
     }
 
@@ -107,7 +110,8 @@ class MainActivity : ComponentActivity(), Bridge.Host, WebPane.Listener {
     override fun onResume() {
         super.onResume()
         web.resume()
-        if (screen == Screen.OFFLINE) retry()
+        if (screen == Screen.OFFLINE && !pageKeepsCrashing) retry()
+        pageKeepsCrashing = false
         scope.launch {
             val couldRead = tracker.current.access.canRead
             if (!refreshAccess().canRead) return@launch
@@ -240,7 +244,13 @@ class MainActivity : ComponentActivity(), Bridge.Host, WebPane.Listener {
         }
     }
 
-    override fun onRendererGone() = recreate()
+    /** A crashed WebView can't be used again, so start over; but not again and again on its own. */
+    override fun onRendererGone() {
+        val now = SystemClock.elapsedRealtime()
+        pageKeepsCrashing = lastCrash != 0L && now - lastCrash < CRASH_AGAIN_MS
+        lastCrash = now
+        recreate()
+    }
 
     private fun openOutside(intent: Intent) {
         try {
@@ -353,5 +363,9 @@ class MainActivity : ComponentActivity(), Bridge.Host, WebPane.Listener {
 
         val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         var lastAutoSync = 0L
+
+        const val CRASH_AGAIN_MS = 3 * 60_000L
+        var lastCrash = 0L
+        var pageKeepsCrashing = false
     }
 }

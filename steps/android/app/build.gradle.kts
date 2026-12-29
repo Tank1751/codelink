@@ -40,6 +40,14 @@ android {
     }
 
     buildTypes {
+        // check/ tests the app shrunk like the real one: ./gradlew assembleDebug -Pshrink
+        if (project.hasProperty("shrink")) {
+            debug {
+                isMinifyEnabled = true
+                isShrinkResources = true
+                proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

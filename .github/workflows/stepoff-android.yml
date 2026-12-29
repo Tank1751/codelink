@@ -1,0 +1,46 @@
+# Builds the Stepoff Android app and tries it on a virtual phone whenever its code changes.
+name: Stepoff Android
+on:
+  push:
+    paths: ['steps/android/**', '.github/workflows/stepoff-android.yml']
+permissions:
+  contents: read
+jobs:
+  phone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        android: [34, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - name: Build
+        working-directory: steps/android
+        run: ./gradlew testDebugUnitTest assembleDebug -Pshrink
+      - name: Start the server
+        working-directory: steps
+        run: |
+          npm ci
+          nohup npx wrangler dev --port 8790 > server.log 2>&1 &
+          timeout 60 sh -c 'until curl -sf localhost:8790/api/hello; do sleep 1; done'
+      - name: Start a phone
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          SDK=$ANDROID_HOME/cmdline-tools/latest/bin
+          IMAGE="system-images;android-${{ matrix.android }};google_apis;x86_64"
+          yes | $SDK/sdkmanager emulator platform-tools "$IMAGE" > /dev/null
+          echo no | $SDK/avdmanager create avd -n phone -k "$IMAGE" -d pixel_5
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          nohup $ANDROID_HOME/emulator/emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          timeout 400 $ANDROID_HOME/platform-tools/adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done'
+      - name: Try the app
+        run: |
+          adb shell settings put global hide_error_dialogs 1
+          adb install steps/android/app/build/outputs/apk/debug/app-debug.apk
+          node steps/android/check/check.mjs
