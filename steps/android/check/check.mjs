@@ -77,7 +77,7 @@ await check('sync page offers to allow reading', async () => (await page('docume
 await page("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Allow step reading').click()");
 await sleep(4000);
 await tap(/^get started$/i); // Health Connect's own welcome page on Android 14
-await check('Health Connect asks for permission', () => {
+await check('Health Connect asks for permission', async () => {
   const s = see(/Allow Stepoff to|Allow all|app info|privacy policy/i);
   return s === true || { s, top: shell('dumpsys activity activities | grep -E "topResumed|Hist " | head -6'), log: shell(`logcat -d --pid=$(pidof ${APP}) | grep -vE 'chromium|cr_|WebView|Choreo' | tail -12 | cut -c1-260`), starts: shell('logcat -d | grep -E "START u0|GrantPermission|HealthConnectPerm|PermissionsActivity" | tail -8 | cut -c1-330'), access: await status() };
 });
