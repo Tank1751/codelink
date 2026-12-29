@@ -118,23 +118,61 @@ await check('survives turning the phone', async () => (await page('innerWidth > 
 shell('settings put system user_rotation 0');
 
 const st = await status().catch(() => ({}));
+
+// The page's own process dies: once is repaired quietly, twice in a row must not loop forever.
+const killPage = () => shell("su 0 sh -c 'kill -9 $(pgrep -f sandboxed_process)'");
+await sleep(2000);
+lines.push(`info killing the page: ${killPage().trim() || 'done'}`);
+await sleep(3000);
+await check('the page comes back after a crash', async () => (await page('document.body.innerText')).includes('Robots'));
+await sleep(2000);
+killPage();
+await check('a second crash ends at the Retry screen', () => see(/^retry$/i));
+await sleep(8000);
+await check('and stays there', () => see(/^retry$/i), 5);
+await tap(/^retry$/i);
+await check('Retry opens the group again', async () => (await page('document.body.innerText')).includes('Robots'));
+
 if (st.canBackground) {
-  seed(1000, 2);
-  await sleep(1500); // sent before the app's own sync could pick it up
   shell('input keyevent HOME');
-  await sleep(3000);
-  const jobs = shell(`dumpsys jobscheduler ${APP}`);
-  const job = /JOB [^\n]*u0a\d+\/(\d+)[^\n]*stepoff/.exec(jobs)?.[1];
-  const said = shell(`cmd jobscheduler run -f -n androidx.work.systemjobscheduler ${APP} ${job}`);
-  await check('steps arrive while the app is closed', async () => { const m = await me(); return m.days.includes(1000) || { job, said, jobs: jobs.split('\n').filter((l) => /stepoff/.test(l)).slice(0, 8), ...m }; });
+  await sleep(2000);
+  shell(`am kill ${APP}`); // like Android does to save memory; a force-stop would also cancel the job
+  await sleep(2000);
+  lines.push(`info app process before the background run: ${shell(`pidof ${APP}`).trim() || 'none'}`);
+  const service = 'androidx.work.systemjobscheduler';
+  const jobs = () => shell(`dumpsys jobscheduler ${APP}`);
+  // The pretend steps are written by the app's debug receiver, which doesn't sync by itself.
+  seed(1000, 2);
+  await sleep(4000);
+  const early = (await me()).days.includes(1000);
+  await check('nothing was sent before the hour is up', () => !early || 'already sent', 3);
+  // The hourly job refuses to run early, so let an hour pass.
+  const moved = shell(`su 0 date @$(( $(date +%s) + 3900 ))`).trim();
+  await sleep(2000);
+  const job = /JOB [^\n]*u0a\d+\/(\d+)[^\n]*stepoff/.exec(jobs())?.[1];
+  const said = shell(`cmd jobscheduler run -f -n ${service} ${APP} ${job}`).trim();
+  await check('steps arrive while the app is closed', async () => {
+    const m = await me();
+    return m.days.includes(1000) || { job, said, moved, ...m, log: shell("logcat -d | grep -E 'WM-|SyncWorker' | tail -10 | cut -c1-220") };
+  });
 } else lines.push('info this Health Connect has no background reading');
 
-shell(`am start -n ${APP}/.MainActivity`);
-adb('reverse', '--remove', 'tcp:8790');
-shell(`am force-stop ${APP}`);
-await sleep(2000);
 shell(`am start -W -n ${APP}/.MainActivity`);
-await check('without the server it still opens or says so', () => see(/Robots|Can't load your group|No connection/));
+await sleep(2000);
+adb('reverse', '--remove', 'tcp:8790');
+for (const round of [1, 2, 3, 4]) {
+  shell(`am force-stop ${APP}`);
+  await sleep(2000);
+  shell('logcat -c');
+  const said = shell(`am start -W -n ${APP}/.MainActivity`).trim();
+  await check(`without the server it still opens or says so, round ${round}`, () => {
+    const s = see(/Robots|Can't load your group|No connection/);
+    return s === true || {
+      s, said, pid: shell(`pidof ${APP}`).trim(),
+      log: shell("logcat -d | grep -E 'ActivityTaskManager|ActivityManager|WindowManager|AndroidRuntime|cr_' | grep -iE 'stepoff|webview|kill|died|launcher' | head -25 | cut -c1-240"),
+    };
+  }, 25);
+}
 adb('reverse', 'tcp:8790', 'tcp:8790');
 
 const crash = shell('logcat -d -b crash').split('\n').filter((l) => l.includes(APP) || /FATAL EXCEPTION/.test(l));
