@@ -17,7 +17,7 @@ async function check(name, test, seconds = 40) {
     try { last = await test(); if (last === true) break; } catch (e) { last = e.message; }
   }
   if (last !== true) failed++;
-  lines.push(`${last === true ? 'ok' : 'FAIL'} ${name}${last === true ? '' : `: ${JSON.stringify(last)?.slice(0, 400)}`}`);
+  lines.push(`${last === true ? 'ok' : 'FAIL'} ${name}${last === true ? '' : `: ${JSON.stringify(last)?.slice(0, 1500)}`}`);
   console.log(lines.at(-1));
 }
 
@@ -36,19 +36,20 @@ function screen() {
     return { text: get('text') || get('content-desc'), x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
   }).filter((n) => n.text);
 }
+const why = async () => ({ ...await me(), status: await status().catch((e) => e.message), log: shell('logcat -d | grep -E "StepoffSync|HealthConnect|Seed" | tail -6').slice(-900) });
 const see = (re) => { const s = screen(); return s.some((n) => re.test(n.text)) || s.map((n) => n.text); };
 const tap = (re) => { const n = screen().find((x) => re.test(x.text)); if (!n) return screen().map((x) => x.text); shell(`input tap ${n.x} ${n.y}`); return true; };
 
 async function page(expression) {
   const pid = shell(`pidof ${APP}`).trim();
   adb('forward', 'tcp:9333', `localabstract:webview_devtools_remote_${pid}`);
-  const [target] = await (await fetch('http://localhost:9333/json')).json();
+  const [target] = await (await fetch('http://localhost:9333/json', { signal: AbortSignal.timeout(10000) })).json();
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   try {
     return await new Promise((resolve, reject) => {
       setTimeout(() => reject(new Error('page did not answer')), 15000);
       ws.onerror = () => reject(new Error('no connection to the page'));
-      ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+      ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true, userGesture: true } }));
       ws.onmessage = (m) => { const { result } = JSON.parse(m.data); resolve(result.exceptionDetails ? `threw ${result.exceptionDetails.exception?.description}` : result.result.value); };
     });
   } finally { ws.close(); }
@@ -58,8 +59,9 @@ const open = (link) => shell(`am start -a android.intent.action.VIEW -d 'stepoff
 const status = () => page('JSON.parse(StepoffNative.status())');
 
 adb('reverse', 'tcp:8790', 'tcp:8790');
+process.on('uncaughtException', (e) => { note('error', [...lines, `stopped: ${e.message}`].join('\n')); process.exit(1); });
 const { token } = await api('create', { group: 'Robots', name: 'Droid', tz: 'UTC' });
-const me = async () => { const s = await api('state', null, token); const m = s.members[0]; return { source: s.me.source, today: m.days[s.today]?.s, days: Object.values(m.days).map((d) => d.s), invite: s.group.invite }; };
+const me = async () => { const s = await api('state', null, token); const m = s.members[0]; return { source: s.me.source, today: m.days[s.today]?.s, days: Object.values(m.days).map((d) => d.s), problem: s.me.problem }; };
 
 shell(`am start -n ${APP}/.MainActivity`);
 await check('first start asks for a link', () => see(/invite|link/i));
@@ -73,6 +75,8 @@ await check('content stays clear of the status bar', async () => (await page('in
 await page("location.hash = '#sync'");
 await check('sync page offers to allow reading', async () => (await page('document.body.innerText')).includes('Allow step reading'));
 await page("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Allow step reading').click()");
+await sleep(4000);
+await tap(/^get started$/i); // Health Connect's own welcome page on Android 14
 await check('Health Connect asks for permission', () => see(/allow|steps/i));
 await check('permission screen names Stepoff', () => see(/Stepoff/));
 lines.push(`info permission screen: ${screen().map((n) => n.text).join(' | ').slice(0, 300)}`);
@@ -83,19 +87,16 @@ seed(1234); seed(5000, 1); seed(7777, 3);
 await sleep(3000);
 shell(`am force-stop ${APP}`);
 shell(`am start -n ${APP}/.MainActivity`);
-await check('steps reach the server by themselves', async () => { const m = await me(); return (m.today === 1234 && m.days.includes(5000) && m.days.includes(7777)) || m; });
+await check('steps reach the server by themselves', async () => { const m = await me(); return (m.today === 1234 && m.days.includes(5000) && m.days.includes(7777)) || why(); });
 await check('still signed in after a restart', async () => (await page('document.body.innerText')).includes('Robots'));
-lines.push(`info status: ${JSON.stringify(await status())}`);
 
 await page("location.hash = '#sync'");
 await check('the page lists where steps come from', async () => { const t = await page("document.getElementById('sources')?.innerText"); return /Stepoff/.test(t) || t; });
 await page(`StepoffNative.setSource('${APP}')`);
-await check('a chosen source is used', async () => { const m = await me(); return m.source === 'Stepoff' || m; });
+await check('a chosen source is used', async () => { const m = await me(); return m.source === 'Stepoff' || why(); });
 
 await page("location.hash = '#today'");
-await sleep(500);
-await page("document.querySelector('.day').click()");
-await check('a sheet opens', () => page("!!document.querySelector('dialog[open]')"));
+await check('a sheet opens', () => page("document.querySelector('.day')?.click(); !!document.querySelector('dialog[open]')"));
 shell('input keyevent BACK');
 await check('Back closes the sheet and stays on the page', async () => (await page("!document.querySelector('dialog') && location.hash")) === '#today' || page('location.hash'));
 
@@ -103,7 +104,7 @@ shell('settings put system accelerometer_rotation 0; settings put system user_ro
 await check('survives turning the phone', async () => (await page('innerWidth > innerHeight && document.body.innerText.includes("Robots")')));
 shell('settings put system user_rotation 0');
 
-const st = await status();
+const st = await status().catch(() => ({}));
 if (st.canBackground) {
   shell('input keyevent HOME');
   seed(1000, 2);
