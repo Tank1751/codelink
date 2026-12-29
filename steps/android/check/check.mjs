@@ -17,7 +17,7 @@ async function check(name, test, seconds = 40) {
     try { last = await test(); if (last === true) break; } catch (e) { last = e.message; }
   }
   if (last !== true) failed++;
-  lines.push(`${last === true ? 'ok' : 'FAIL'} ${name}${last === true ? '' : `: ${JSON.stringify(last)?.slice(0, 1500)}`}`);
+  lines.push(`${last === true ? 'ok' : 'FAIL'} ${name}${last === true ? '' : `: ${JSON.stringify(last)?.slice(0, 6000)}`}`);
   console.log(lines.at(-1));
 }
 
@@ -79,7 +79,7 @@ await sleep(4000);
 await tap(/^get started$/i); // Health Connect's own welcome page on Android 14
 await check('Health Connect asks for permission', () => {
   const s = see(/Allow Stepoff to|Allow all|app info|privacy policy/i);
-  return s === true || { s, top: shell('dumpsys activity activities | grep -E "topResumed|Hist " | head -6'), log: shell('logcat -d | grep -iE "permission|healthconnect" | grep -iE "stepoff|grant|denied" | tail -5').slice(-700) };
+  return s === true || { s, top: shell('dumpsys activity activities | grep -E "topResumed|Hist " | head -6'), log: shell(`logcat -d --pid=$(pidof ${APP}) | grep -vE 'chromium|cr_|WebView|Choreo' | tail -12 | cut -c1-260`), starts: shell('logcat -d | grep -E "START u0|GrantPermission|HealthConnectPerm|PermissionsActivity" | tail -8 | cut -c1-330'), access: await status() };
 });
 lines.push(`info permission screen: ${screen().map((n) => n.text).join(' | ').slice(0, 300)}`);
 shell('input keyevent BACK');
@@ -123,7 +123,8 @@ if (st.canBackground) {
 shell(`am start -n ${APP}/.MainActivity`);
 adb('reverse', '--remove', 'tcp:8790');
 shell(`am force-stop ${APP}`);
-shell(`am start -n ${APP}/.MainActivity`);
+await sleep(2000);
+shell(`am start -W -n ${APP}/.MainActivity`);
 await check('without the server it still opens or says so', () => see(/Robots|Can't load your group|No connection/));
 adb('reverse', 'tcp:8790', 'tcp:8790');
 
