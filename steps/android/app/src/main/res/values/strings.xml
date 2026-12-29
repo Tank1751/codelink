@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Stepoff</string>
+
+    <string name="setup_title">Stepoff</string>
+    <string name="setup_text">Paste the invite link a friend sent you, or your own personal link.</string>
+    <string name="setup_hint">https://…</string>
+    <string name="setup_button">Continue</string>
+
+    <string name="link_empty">Paste your link here first.</string>
+    <string name="link_not_a_link">That doesn\'t look like a Stepoff link. Copy the whole link and paste it again.</string>
+    <string name="link_not_https">That link isn\'t secure. A Stepoff link starts with https://</string>
+    <string name="link_no_code">The end of that link is missing. Copy the whole link, including the part after the #.</string>
+
+    <string name="confirm_open_title">Open this group?</string>
+    <string name="confirm_open_text">This connects the app to the group at:\n\n%1$s\n\nOnly continue if a friend sent you this link.</string>
+    <string name="confirm_replace_title">Switch to another group?</string>
+    <string name="confirm_replace_text">This connects the app to the group at:\n\n%1$s\n\nIt replaces your current group at %2$s, and your steps stop going there.</string>
+    <string name="confirm_open">Open</string>
+    <string name="confirm_replace">Switch</string>
+    <string name="cancel">Cancel</string>
+
+    <string name="offline_title">Can\'t load your group</string>
+    <string name="offline_text">Check your internet connection and try again.</string>
+    <string name="offline_server_text">The group\'s server has a problem right now. Try again in a moment.</string>
+    <string name="offline_retry">Retry</string>
+    <string name="offline_other_link">Use a different link</string>
+
+    <string name="this_phone">This phone</string>
+    <string name="health_connect">Health Connect</string>
+
+    <string name="rationale_title">How Stepoff uses your steps</string>
+    <string name="rationale_text">Stepoff reads one thing from Health Connect: your total number of steps per day.\n\nThose daily totals are sent only to your own group\'s server, so your friends can see them in your challenges. Nothing is sent before you connect your steps in the app.\n\nThere are no ads, no tracking and no other companies involved. Stepoff never reads other health data and never changes anything in Health Connect.\n\nYou can stop this at any time in the app, or by removing Stepoff\'s access in Health Connect.</string>
+    <string name="rationale_close">Close</string>
+</resources>

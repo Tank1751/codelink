@@ -57,6 +57,8 @@ export function ago(then, now = Date.now()) {
 let toastTimer;
 export function toast(message) {
   const el = document.getElementById('toast');
+  // An open sheet covers everything outside it, so the message has to move in.
+  (document.querySelector('dialog[open]') || document.body).append(el);
   el.textContent = message;
   el.classList.add('show');
   clearTimeout(toastTimer);
@@ -67,11 +69,26 @@ export function sheet(title, ...content) {
   const d = h('dialog.sheet', { 'aria-label': title },
     h('div.sheet-in', h('h2', title), content));
   d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
-  d.addEventListener('close', () => d.remove());
+  d.addEventListener('close', () => {
+    if (d.contains(document.getElementById('toast'))) document.body.append(document.getElementById('toast'));
+    d.remove();
+    if (!d.replaced && history.state?.sheet) history.back();
+  });
+  // An entry of its own in the history, so the phone's back button closes the sheet and not the page.
+  if (!closeSheets(true)) history.pushState({ sheet: true }, '');
   document.body.append(d);
   d.showModal();
   return d;
 }
+
+export function closeSheets(replaced = false) {
+  const open = document.querySelectorAll('dialog[open]');
+  open.forEach((d) => { d.replaced = replaced; d.close(); });
+  return open.length > 0;
+}
+addEventListener('popstate', () => { if (!history.state?.sheet) closeSheets(); });
+
+export const randomKey = () => crypto.randomUUID();
 
 export function ask(title, message, yes, action, danger = true) {
   const d = sheet(title, h('p', message),

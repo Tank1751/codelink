@@ -57,6 +57,7 @@ export class Group extends DurableObject {
       CREATE TABLE IF NOT EXISTS challenges (
         id TEXT PRIMARY KEY, type TEXT NOT NULL, title TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL,
         target INTEGER, people TEXT NOT NULL, creator TEXT NOT NULL, created INTEGER NOT NULL, result TEXT);
+      CREATE TABLE IF NOT EXISTS sent (key TEXT PRIMARY KEY, ref TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS reactions (scope TEXT, target TEXT, sender TEXT, emoji TEXT NOT NULL, PRIMARY KEY (scope, target, sender));
     `);
     // Kept in memory so opening the app doesn't re-read every day from the database.
@@ -108,15 +109,28 @@ export class Group extends DurableObject {
   // so a late sync can't change who won.
   settle(now) {
     for (const c of this.challenges()) {
-      if (c.result || phase(c, now) !== 'done') continue;
+      const ph = phase(c, now);
+      if (c.result || ph === 'soon' || ph === 'live') continue;
       const joined = Object.values(c.people).filter((p) => p.in).length;
       if (!joined || (c.type === 'battle' && joined < 2)) this.dropChallenge(c.id);
-      else {
+      else if (ph === 'done') {
         const r = standings(c, (m, d) => this.steps(m, d), now.today);
         this.sql.exec('UPDATE challenges SET result = ? WHERE id = ?', JSON.stringify(r), c.id);
       }
     }
+    this.sql.exec('DELETE FROM sent WHERE at < ?', now.ms - 86400000);
     this.sql.exec("DELETE FROM reactions WHERE scope LIKE '____-__-__' AND scope < ?", addDays(now.today, -7));
+  }
+
+  // Phones send a random key with anything that creates something. If the answer got lost and
+  // they try again, the same key gets the earlier result instead of a second copy.
+  once(key, now, make) {
+    if (typeof key !== 'string' || !/^[\w-]{16,64}$/.test(key)) return make();
+    const old = this.sql.exec('SELECT ref FROM sent WHERE key = ?', key).toArray()[0];
+    if (old) return old.ref;
+    const ref = make();
+    this.sql.exec('INSERT INTO sent (key, ref, at) VALUES (?, ?, ?)', key, ref, now.ms);
+    return ref;
   }
 
   dropChallenge(id) {
@@ -167,7 +181,7 @@ export class Group extends DurableObject {
     if (on('GET', 'invite', null)) return ok(this.invited(b));
     if (on('POST', 'join')) {
       this.invited(body.code);
-      return this.signedIn(this.addMember(body.name, now, false), url);
+      return this.signedIn(this.once(body.key, now, () => this.addMember(body.name, now, false)), url);
     }
     // Safari may clear a page's own storage after a week without a visit, but not this cookie.
     if (on('GET', 'session')) {
@@ -191,7 +205,7 @@ export class Group extends DurableObject {
     }
     if (on('POST', 'leave')) { this.removeMember(me); return { data: { ok: true }, headers: this.cookie('', url) }; }
 
-    if (on('POST', 'challenges')) { this.addChallenge(me, body, now); return state(); }
+    if (on('POST', 'challenges')) { this.once(body.key, now, () => this.addChallenge(me, body, now)); return state(); }
     if (on('POST', 'challenges', null)) { this.editChallenge(me, this.challenge(b), body, now); return state(); }
     if (on('POST', 'challenges', null, 'delete')) {
       this.mayChange(me, this.challenge(b));
@@ -232,9 +246,11 @@ export class Group extends DurableObject {
     return { 'set-cookie': `stepoff=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${token ? 34000000 : 0}${secure}` };
   }
 
-  signedIn(member, url) { return { data: { token: member.token }, headers: this.cookie(member.token, url) }; }
+  signedIn(token, url) { return { data: { token }, headers: this.cookie(token, url) }; }
 
   create(body, now, url) {
+    const again = typeof body.key === 'string' && this.sql.exec('SELECT ref FROM sent WHERE key = ?', body.key).toArray()[0];
+    if (again) return this.signedIn(again.ref, url);
     if (this.get('invite')) throw new Oops(409, 'This group already exists. Ask for an invite link.');
     const name = need(body.group, 30, 'a group name');
     need(body.name, 20, 'your name');
@@ -242,7 +258,7 @@ export class Group extends DurableObject {
     this.set('name', name);
     this.set('tz', tz);
     this.set('invite', secret(12));
-    return this.signedIn(this.addMember(body.name, { ...now, ...clock(now.ms, tz) }, true), url);
+    return this.signedIn(this.once(body.key, now, () => this.addMember(body.name, { ...now, ...clock(now.ms, tz) }, true)), url);
   }
 
   invited(code) {
@@ -252,8 +268,10 @@ export class Group extends DurableObject {
   }
 
   freeName(name, except) {
-    const same = (x) => x.normalize('NFKC').toLowerCase();
+    const same = (x) => x.normalize('NFKC').replace(/\p{Cf}/gu, '').toLowerCase();
+    if (same(name) === 'you') throw new Oops(400, 'Please pick a different name.');
     if (this.active().some((m) => m.id !== except && same(m.name) === same(name))) {
+      if (except) throw new Oops(409, `Someone is already called ${name}.`);
       throw new Oops(409, `${name} is already in this group. If that's you, open your personal link instead, or ask the person who started the group for it.`);
     }
   }
@@ -269,13 +287,13 @@ export class Group extends DurableObject {
     this.sql.exec('INSERT INTO members (id, name, color, token, push, admin, joined) VALUES (?, ?, ?, ?, ?, ?, ?)',
       m.id, name, color, m.token, secret(16), admin ? 1 : 0, now.ms);
     this.sql.exec('INSERT INTO goals (member, day, goal) VALUES (?, ?, ?)', m.id, now.today, 10000);
-    return m;
+    return m.token;
   }
 
   removeMember(m) {
     const rest = this.active().filter((x) => x.id !== m.id);
     if (!rest.length) {
-      for (const t of ['meta', 'members', 'goals', 'days', 'challenges', 'reactions']) this.sql.exec(`DELETE FROM ${t}`);
+      for (const t of ['meta', 'members', 'goals', 'days', 'challenges', 'reactions', 'sent']) this.sql.exec(`DELETE FROM ${t}`);
       this.days.clear();
       return;
     }
@@ -289,6 +307,7 @@ export class Group extends DurableObject {
     this.sql.exec('DELETE FROM days WHERE member = ?', m.id);
     this.sql.exec('DELETE FROM goals WHERE member = ?', m.id);
     this.sql.exec('DELETE FROM reactions WHERE target = ? OR sender = ?', m.id, m.id);
+    this.sql.exec('DELETE FROM sent WHERE ref = ?', m.token);
     this.days.delete(m.id);
   }
 
@@ -326,11 +345,10 @@ export class Group extends DurableObject {
       return { ok: false, error: e.message };
     }
     let saved = 0;
-    for (const { day, steps } of list) {
+    for (const { day, steps, cutOff } of list) {
       const old = this.days.get(m.id)?.get(day)?.auto ?? null;
       if (!steps && old) continue;
-      // A Shortcut can only ask for "the last 7 days", which cuts into older days, so those may only grow.
-      if (!android && old !== null && steps < old && day < addDays(now.today, -1)) continue;
+      if (cutOff && steps < old) continue;
       this.saveDay(m.id, day, { auto: steps });
       saved++;
     }
@@ -385,8 +403,10 @@ export class Group extends DurableObject {
         if (body.goals[id] !== undefined && body.goals[id] !== target) people[id].goal = int(body.goals[id], 500, 100000, 'Each daily goal');
       }
     }
+    const id = secret(10);
     this.sql.exec('INSERT INTO challenges (id, type, title, start, end, target, people, creator, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      secret(10), type, text(body.title ?? '', 40, 'the name'), start, end, target, JSON.stringify(people), me.id, now.ms);
+      id, type, text(body.title ?? '', 40, 'the name'), start, end, target, JSON.stringify(people), me.id, now.ms);
+    return id;
   }
 
   mayChange(me, c) {
@@ -402,13 +422,22 @@ export class Group extends DurableObject {
     if (!isDay(end) || end < c.start || end < now.today) throw new Oops(400, "The last day can't be in the past.");
     if (daysBetween(c.start, end) > 91) throw new Oops(400, 'A challenge can last up to 92 days.');
     const target = body.target === undefined ? c.target : this.checkTarget(c.type, body.target);
-    this.sql.exec('UPDATE challenges SET title = ?, end = ?, target = ? WHERE id = ?', title, end, target, c.id);
+    // People who keep their steps private agreed to certain days, so more days need a new yes.
+    if (end > c.end) {
+      for (const m of this.active()) if (!m.share && m.id !== me.id && c.people[m.id]?.in) c.people[m.id].in = false;
+    }
+    this.sql.exec('UPDATE challenges SET title = ?, end = ?, target = ?, people = ? WHERE id = ?', title, end, target, JSON.stringify(c.people), c.id);
   }
 
   savePeople(c) {
     const inside = Object.values(c.people).filter((p) => p.in).length;
-    if (!inside || (c.type === 'battle' && Object.keys(c.people).length < 2)) this.dropChallenge(c.id);
+    if (!inside || (c.type === 'battle' && Object.values(c.people).filter((p) => !p.left).length < 2)) this.dropChallenge(c.id);
     else this.sql.exec('UPDATE challenges SET people = ? WHERE id = ?', JSON.stringify(c.people), c.id);
+  }
+
+  goalOpen(c, id, now) {
+    const p = c.people[id];
+    return c.type === 'goal' && !!p?.in && now.today <= (p.since > c.start ? p.since : c.start);
   }
 
   takePart(me, c, action, body, now) {
@@ -417,14 +446,15 @@ export class Group extends DurableObject {
     const mine = c.people[me.id];
     if (action === 'join') {
       if (c.type === 'battle' && !mine) throw new Oops(403, 'This battle is between two other people.');
-      c.people[me.id] = { ...mine, in: true };
+      c.people[me.id] = { goal: mine?.goal, in: true, since: mine?.since || now.today };
     } else if (action === 'leave') {
-      if (!mine) return;
+      if (!mine || mine.left) return;
       if (c.type === 'battle' && mine.in) throw new Oops(409, "You can't leave a battle. The person who started it can end it.");
-      delete c.people[me.id];
+      // Kept so that coming back brings back their own goal and not a new chance to pick one.
+      c.people[me.id] = { goal: mine.goal, since: mine.in ? mine.since || c.start : undefined, in: false, left: true };
     } else if (action === 'goal') {
-      if (c.type !== 'goal' || !mine) throw new Oops(400, "You're not in this challenge.");
-      if (now.today > c.start) throw new Oops(409, 'Personal goals can only be changed until the end of the first day.');
+      if (c.type !== 'goal' || !mine?.in) throw new Oops(400, "You're not in this challenge.");
+      if (!this.goalOpen(c, me.id, now)) throw new Oops(409, 'You can only change your goal until the end of your first day.');
       c.people[me.id] = { ...mine, goal: int(body.goal, 500, 100000, 'Your daily goal') };
     } else throw new Oops(404, 'Not found.');
     this.savePeople(c);
@@ -465,7 +495,8 @@ export class Group extends DurableObject {
       const r = c.result || standings(c, (m, d) => this.steps(m, d), now.today);
       return {
         id: c.id, type: c.type, title: c.title, start: c.start, end: c.end, target: c.target, creator: c.creator,
-        phase: phase(c, now), asked: Object.keys(c.people).filter((id) => !c.people[id].in),
+        phase: phase(c, now), asked: Object.keys(c.people).filter((id) => !c.people[id].in && !c.people[id].left),
+        myGoal: c.type === 'goal' ? c.people[meId]?.goal || c.target : null, goalOpen: this.goalOpen(c, meId, now),
         canEdit: c.creator === meId || !!me.admin, ...r,
       };
     });

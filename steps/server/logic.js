@@ -116,12 +116,13 @@ export function readDay(v) {
 const lines = (v) => (Array.isArray(v) ? v : typeof v === 'number' ? [v] : typeof v === 'string' ? v.split(/\r?\n/) : [])
   .filter((x) => typeof x === 'number' || (typeof x === 'string' && x.trim()));
 
-// Turns either format into [{ day, steps }], or throws an Error whose message is shown to the person.
+// Turns either format into [{ day, steps }], with cutOff on a day that may be incomplete, or throws an Error whose message is shown to the person.
 //   Android:  { days: [{ day, steps }] }
 //   Shortcut: { steps: "8123\n9011", dates: "2026-12-28T00:00:00+01:00\n2026-12-29T..." }
 export function readPush(body, today) {
   if (!body || typeof body !== 'object') throw new Error('Nothing readable arrived.');
   const sums = new Map();
+  let cutOff = null;
   if (Array.isArray(body.days)) {
     for (const x of body.days) {
       const steps = x && typeof x.steps === 'number' ? readNumber(x.steps) : null;
@@ -146,8 +147,8 @@ export function readPush(body, today) {
         sums.set(day, (sums.get(day) || 0) + nums[i]);
       });
       // "In the last 7 days" starts in the middle of a day, so the oldest day is usually cut off.
-      const oldest = [...sums.keys()].sort()[0];
-      if (sums.size > 1 && oldest < addDays(today, -1)) sums.delete(oldest);
+      if (sums.size > 1) cutOff = [...sums.keys()].sort()[0];
+      if (cutOff && cutOff < addDays(today, -1)) sums.delete(cutOff);
     }
   }
   const out = [];
@@ -155,7 +156,7 @@ export function readPush(body, today) {
     // Someone east of the group's time zone can already be in tomorrow.
     if (day > addDays(today, 1) || day < addDays(today, -40)) continue;
     if (steps > MAX_STEPS) throw new Error(`${steps} steps in one day can't be right.`);
-    out.push({ day, steps });
+    out.push(day === cutOff ? { day, steps, cutOff: true } : { day, steps });
   }
   return out;
 }

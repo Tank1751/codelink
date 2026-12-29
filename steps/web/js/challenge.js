@@ -16,7 +16,8 @@ export function titleOf(s, c) {
   if (c.title) return c.title;
   const ids = [...c.people.map((p) => p.id), ...c.asked];
   if (c.type === 'battle' && ids.length === 2) {
-    const [a, b] = ids.includes(s.me.id) ? [s.me.id, ids.find((i) => i !== s.me.id)] : ids;
+    const a = ids.includes(s.me.id) ? s.me.id : c.creator;
+    const b = ids.find((i) => i !== a);
     return `${nameOf(s, a)} vs ${memberOf(s, b).name}`;
   }
   if (c.type === 'group') return `${short(c.target)} together`;
@@ -35,7 +36,7 @@ export function when(s, c) {
 export function standing(s, c) {
   const me = c.people.find((p) => p.id === s.me.id);
   const open = c.phase === 'live' || c.phase === 'waiting';
-  if (c.asked.includes(s.me.id) && c.phase !== 'done') return `${nameOf(s, c.creator)} invited you`;
+  if (c.asked.includes(s.me.id) && (c.phase === 'soon' || c.phase === 'live')) return `${nameOf(s, c.creator)} invited you`;
   if (c.type === 'battle' && c.people.length < 2) return `Waiting for ${names(c.asked.map((id) => memberOf(s, id).name))} to accept`;
   if (c.phase === 'soon') return range(c.start, c.end);
   if (c.type === 'group') {
@@ -49,10 +50,10 @@ export function standing(s, c) {
   }
   const [first, second] = c.people;
   if (!first || !first.total) return open ? 'No steps yet' : 'No steps were counted';
+  if (!second && (me || !open)) return `${num(first.total)} ${open ? 'so far' : 'steps'}`;
   if (!open) return c.winners.length > 1 ? `Draw between ${names(c.winners.map((id) => nameOf(s, id)))}` : `${nameOf(s, first.id)} won`;
-  if (!me) return `${nameOf(s, first.id)} ${first.id === s.me.id ? 'lead' : 'leads'}`;
+  if (!me) return second?.rank === 1 ? 'Tied for first' : `${nameOf(s, first.id)} leads`;
   if (me.rank === 1) {
-    if (!second) return `${num(me.total)} so far`;
     if (second.rank === 1) return 'Tied for first';
     return `You lead by ${num(me.total - second.total)}`;
   }
@@ -76,7 +77,7 @@ export function duel(s, c, onPerson) {
   const all = two[0].total + two[1].total;
   const side = (p) => {
     const m = memberOf(s, p.id);
-    const inside = [dot(m), h('b', num(p.total)), h('span.line', nameOf(s, p.id), Object.values(s.reactions[c.id]?.[p.id] || {}).join(''), p.days.some((x) => x?.m) && mark({ m: true })),
+    const inside = [dot(m), h('b', { class: p.total >= 1e6 ? 'long' : '' }, num(p.total)), h('span.line', nameOf(s, p.id), Object.values(s.reactions[c.id]?.[p.id] || {}).join(''), p.days.some((x) => x?.m) && mark({ m: true })),
       c.phase === 'done' && c.winners.includes(p.id) && h('span.pill', c.winners.length > 1 ? 'Draw' : 'Winner')];
     return p.id === s.me.id || m.gone ? h('div.side', inside) : h('button.side', { onclick: () => onPerson(m), 'aria-label': `${m.name}, ${num(p.total)} steps. React` }, inside);
   };

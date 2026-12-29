@@ -187,3 +187,76 @@ test('looking after the group', async () => {
   await s.post('leave', {}, Cat.token);
   assert.equal((await s.get('hello')).claimed, false, 'the last one out deletes everything');
 });
+
+test('a retry after a lost answer does not make a second copy', async () => {
+  const s = server();
+  const key = 'k'.repeat(20);
+  const first = await s.post('create', { group: 'G', name: 'Ann', key });
+  assert.equal((await s.post('create', { group: 'G', name: 'Ann', key })).token, first.token);
+  const code = (await s.state(first.token)).group.invite;
+  const ben = await s.post('join', { code, name: 'Ben', key: 'b'.repeat(20) });
+  assert.equal((await s.post('join', { code, name: 'Ben', key: 'b'.repeat(20) })).token, ben.token);
+  const c = { type: 'most', start: '2026-03-02', end: '2026-03-03', people: [], key: 'c'.repeat(20) };
+  await s.post('challenges', c, ben.token);
+  assert.equal((await s.post('challenges', c, ben.token)).challenges.length, 1);
+  await s.post('leave', {}, ben.token);
+  assert.equal((await s.get('state', (await s.post('join', { code, name: 'Ben', key: 'b'.repeat(20) })).token)).status, 200, 'an old key never brings back a dead link');
+});
+
+test('a corrected iPhone count can go down, a cut-off day cannot', async () => {
+  const s = server();
+  const { Ann } = await s.crew('Ann');
+  const push = (o) => s.post(`push/${Ann.push}`, { steps: Object.values(o).join('\n'), dates: Object.keys(o).map((d) => d + 'T00:00:00+01:00').join('\n') });
+  await push({ '2026-02-26': 1, '2026-02-27': 20000, '2026-02-28': 18000, '2026-03-02': 9000 });
+  await push({ '2026-02-26': 1, '2026-02-27': 10000, '2026-02-28': 9000, '2026-03-02': 4500 });
+  let d = person(await s.state(Ann.token), Ann).days;
+  assert.deepEqual([d['2026-02-27'].s, d['2026-02-28'].s, d['2026-03-02'].s, d['2026-02-26']], [10000, 9000, 4500, undefined]);
+  await push({ '2026-03-01': 8000 });
+  await push({ '2026-03-01': 300, '2026-03-02': 4600 });
+  d = person(await s.state(Ann.token), Ann).days;
+  assert.deepEqual([d['2026-03-01'].s, d['2026-03-02'].s], [8000, 4600]);
+});
+
+test('more days need a new yes from private people', async () => {
+  const s = server();
+  const { Ann, Ben } = await s.crew('Ann', 'Ben');
+  await s.post('me', { share: false }, Ben.token);
+  let c = (await s.post('challenges', { type: 'most', start: '2026-03-02', end: '2026-03-03', people: [Ben.id] }, Ann.token)).challenges[0];
+  await s.post(`challenges/${c.id}/join`, {}, Ben.token);
+  c = (await s.post(`challenges/${c.id}`, { title: 'x' }, Ann.token)).challenges[0];
+  assert.deepEqual(c.asked, []);
+  c = (await s.post(`challenges/${c.id}`, { end: '2026-05-01' }, Ann.token)).challenges[0];
+  assert.deepEqual([c.asked, c.people.length], [[Ben.id], 1]);
+});
+
+test('personal goals survive leaving, and late joiners can set one', async () => {
+  const s = server();
+  const { Ann, Ben, Cat } = await s.crew('Ann', 'Ben', 'Cat');
+  const { id } = (await s.post('challenges', { type: 'goal', target: 5000, start: '2026-03-02', end: '2026-03-08', people: [Ben.id], goals: { [Ben.id]: 2000 } }, Ann.token)).challenges[0];
+  setClock('2026-03-04T10:00:00Z');
+  await s.post(`challenges/${id}/leave`, {}, Ben.token);
+  let c = (await s.post(`challenges/${id}/join`, {}, Ben.token)).challenges[0];
+  assert.deepEqual([c.people.find((p) => p.id === Ben.id).goal, c.goalOpen, c.asked], [2000, false, []]);
+  c = (await s.post(`challenges/${id}/join`, {}, Cat.token)).challenges[0];
+  assert.equal(c.goalOpen, true);
+  assert.equal((await s.post(`challenges/${id}/goal`, { goal: 3000 }, Cat.token)).status, 200);
+  setClock('2026-03-05T10:00:00Z');
+  assert.equal((await s.post(`challenges/${id}/goal`, { goal: 1000 }, Cat.token)).status, 409);
+});
+
+test('names that would confuse are refused, and unaccepted battles vanish', async () => {
+  const s = server();
+  const { Ann, Ben } = await s.crew('Ann', 'Ben');
+  for (const name of ['You', 'Be\u200bn', 'BEN']) assert.ok((await s.post('me', { name }, Ann.token)).status >= 400, name);
+  await s.post('me', { share: false }, Ben.token);
+  await s.post('challenges', { type: 'battle', start: '2026-03-02', end: '2026-03-02', people: [Ben.id] }, Ann.token);
+  setClock('2026-03-03T08:00:00Z');
+  assert.equal((await s.state(Ann.token)).challenges.length, 0);
+});
+
+test('the offline copy knows every file of the page', async () => {
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const web = new URL('../web/', import.meta.url);
+  const sw = readFileSync(new URL('sw.js', web), 'utf8');
+  for (const dir of ['js', 'css', 'fonts']) for (const f of readdirSync(new URL(dir, web))) if (!f.endsWith('.txt')) assert.ok(sw.includes(`/${dir}/${f}`), f);
+});

@@ -1,5 +1,5 @@
 // Connecting a phone's steps: the Android app's own controls, or the iPhone Shortcut guide.
-import { h, icon, num, ago, ask, copy, toast } from './ui.js';
+import { h, icon, num, plural, ago, ask, copy, toast } from './ui.js';
 import { memberOf } from './challenge.js';
 
 export const native = window.StepoffNative || null;
@@ -63,7 +63,7 @@ export function showSources(list) {
   const now = nativeStatus()?.source || '';
   const total = [{ id: '', name: 'All together', hint: 'Health Connect sorts out doubles' }, ...list];
   box.replaceChildren(...total.map((x) => h('button.person', { class: x.id === now ? 'mine' : '', 'aria-pressed': String(x.id === now), onclick: () => { native.setSource(x.id); showSources(list); toast('Saved'); } },
-    h('div.grow', h('strong', x.name), h('span.sub', x.hint || `${num(x.week)} steps this week`)),
+    h('div.grow', h('strong', x.name), h('span.sub', x.hint || `${plural(x.week, 'step')} this week`)),
     x.id === now ? icon('check') : x.today !== undefined && h('span.steps', num(x.today)))));
   if (!list.length) box.append(h('p.hint', 'No app has put steps into Health Connect yet. See below.'));
 }

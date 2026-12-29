@@ -31,7 +31,7 @@ test('Shortcut: several days, the cut-off oldest day is ignored', () => {
 
 test('Shortcut: ungrouped samples are added up per day', () => {
   const r = readPush({ steps: '100\n200\n50', dates: '2026-03-03T08:00:00+01:00\n2026-03-03T09:00:00+01:00\n2026-03-02T09:00:00+01:00' }, '2026-03-03');
-  assert.deepEqual(r, [{ day: '2026-03-03', steps: 300 }, { day: '2026-03-02', steps: 50 }]);
+  assert.deepEqual(r, [{ day: '2026-03-03', steps: 300 }, { day: '2026-03-02', steps: 50, cutOff: true }]);
 });
 
 test('Shortcut: a single number means today', () => {
