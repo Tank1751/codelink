@@ -1,5 +1,5 @@
 import { el, icon, iconBtn, btn, sheet, toast, popSheet, dropSheets, closeSheets, settle, confirmSheet, promptSheet, seg, toggleRow, plural } from './ui.js';
-import { state, songs, meta, loadState, saveSettings, saveProgress, dayKey, exportBackup, importBackup } from './store.js';
+import { state, songs, meta, loadState, saveSettings, saveProgress, saveStats, dayKey, exportBackup, importBackup } from './store.js';
 import { makeChunks, reasonText } from './analyze.js';
 import { applyFingering } from './fingering.js';
 import { findIssues, compile, barNo } from './model.js';
@@ -11,6 +11,8 @@ import { drillSong, keyText as keyLabel } from './drill.js';
 import { openPlayer } from './player.js';
 import { openEditor } from './editor.js';
 import { openAdd } from './add.js';
+import { statsPage, songStatsPage, sayTime } from './statspage.js';
+import { secondsOf, rates, troubles, sayTrouble } from './stats.js';
 import { DEMO } from './demo.js';
 import { midi } from './midi.js';
 
@@ -74,17 +76,19 @@ async function route() {
   const token = (shown = {});
   let view;
   try {
-    if (page === 'song' || page === 'play' || page === 'edit') {
+    if (page === 'song' || page === 'play' || page === 'edit' || (page === 'stats' && id)) {
       const song = await songs.get(id);
       if (shown !== token) return;
       if (!song) { toast('That song is no longer here.'); go('#/', true); return; }
       if (page === 'song') view = songPage(song);
+      else if (page === 'stats') view = songStatsPage(song);
       else if (page === 'play') {
         const ks = (params.get('keys') || '').split('-').map(Number).filter((k) => k >= 21 && k <= 108).slice(0, 2);
         view = ks.length ? openPlayer(drillSong(ks, song.key), new URLSearchParams(), song) : openPlayer(song, params);
       }
       else view = openEditor(song, params);
-    } else if (page === 'add') view = await openAdd(params);
+    } else if (page === 'stats') view = await statsPage();
+    else if (page === 'add') view = await openAdd(params);
     else if (page === 'settings') view = settingsPage();
     else view = await homePage();
   } catch (err) {
@@ -160,8 +164,8 @@ function week() {
   const total = days.reduce((s, d) => s + d[1], 0);
   if (!total) return [];
   const max = Math.max(600, ...days.map((d) => d[1]));
-  return [el('section.week', el('div', el('b', today || !days[6][1] ? `${today} min` : 'Under 1 min'), el('small', 'today')),
-    el('div.days', days.map(([d, s]) => el('span', { title: `${Math.round(s / 60)} min` }, el('i', { style: `height:${s ? Math.max(8, (s / max) * 100) : 0}%` }), el('small', 'SMTWTFS'[d.getDay()])))))];
+  return [el('button.week', { type: 'button', onclick: () => go('#/stats') }, el('span.today', el('b', today || !days[6][1] ? `${today} min` : 'Under 1 min'), el('small', 'today')),
+    el('div.days', days.map(([d, s]) => el('span', { title: `${Math.round(s / 60)} min` }, el('i', { style: `height:${s ? Math.max(8, (s / max) * 100) : 0}%` }), el('small', 'SMTWTFS'[d.getDay()])))), el('span.more', el('span', 'Stats'), el('i', { html: icon('right', 18) })))];
 }
 
 // ---- Song page --------------------------------------------------------
@@ -194,12 +198,20 @@ function songPage(song) {
     node.append(el('div.row', mix.length > 1 ? btn('Mix learned parts', () => go(`#/play/${song.id}?chunk=${mix[Math.floor(Math.random() * mix.length)].n}&mix=1`), 'ghost grow', 'mix') : null,
       !next && up ? btn(`Go for ${Math.round(up * 100)}%`, () => { raiseGoal(song.id); route(); }, 'ghost grow', 'up') : null));
   }
+  const done = secondsOf(song.id);
+  if (done >= 60) {
+    const r = rates(song.id);
+    node.append(el('button.statline', { type: 'button', onclick: () => go(`#/stats/${song.id}`) },
+      el('span', `${sayTime(done)}${r ? `, ${r.wrong ? plural(r.wrong, 'mistake') : 'no mistakes'} in 100 notes` : ' practiced'}`), el('span.more', el('span', 'Stats'), el('i', { html: icon('right', 18) }))));
+  }
   const trouble = troubleRow(song, comp);
   if (trouble) node.append(trouble);
 
-  if (slow.length) {
-    node.append(el('h2.sec', 'Your slow spots'), el('p.muted.tight', 'Where the music had to wait for you longest. Tap one to loop it with the bars around it.'),
-      el('div.row.spots', slow.map((b) => btn(barNo(song, b) ? `Bar ${barNo(song, b)}` : 'Upbeat', () => go(`#/play/${song.id}?spot=${b}`), 'ghost grow'))));
+  const slips = troubles(song);
+  const rest = slow.filter((b) => !slips.some((x) => x.bars.includes(b))).slice(0, 3 - slips.length);
+  if (slips.length || rest.length) {
+    node.append(el('h2.sec', 'Your tricky spots'), el('p.muted.tight', slips.length ? 'Where the same notes keep slipping. Tap one to loop just those notes.' : 'Where the music had to wait for you longest. Tap one to loop it with the bars around it.'),
+      el('div.row.spots', slips.map((x) => btn(`${cap(sayTrouble(song, x))}, ${plural(x.count, 'note')}`, () => go(`#/play/${song.id}?notes=${x.q}`), 'ghost grow')), rest.map((b) => btn(barNo(song, b) ? `Bar ${barNo(song, b)}` : 'Upbeat', () => go(`#/play/${song.id}?spot=${b}`), 'ghost grow'))));
   }
   const uniq = chunks.filter((x) => !x.empty && !x.sameAs);
   const hard = uniq.filter((x) => x.level === 3).length;
@@ -248,8 +260,8 @@ function songMenu(song) {
     item('plus', 'Add another page', () => go(`#/add?to=${song.id}`)),
     item('text', 'Title, speed and repeats', () => details(song)),
     item('share', 'Save as a text file', () => download(`${song.title}.txt`, formatSongText(song))),
-    item('undo', 'Reset practice progress', async () => { if (await confirmSheet('Reset progress?', 'All parts of this song go back to the start. The song itself stays.', 'Reset', true)) { delete state.progress[song.id]; await saveProgress(); route(); } }),
-    item('trash', 'Delete song', async () => { if (await confirmSheet('Delete this song?', `"${song.title}" and its practice progress will be removed from this phone.`, 'Delete', true)) { await songs.del(song.id); await meta.del(`crops:${song.id}`); delete state.progress[song.id]; await saveProgress(); toast('Song deleted'); back('#/'); } })));
+    item('undo', 'Reset practice progress', async () => { if (await confirmSheet('Reset progress?', 'All parts of this song go back to the start. The song itself stays.', 'Reset', true)) { delete state.progress[song.id]; if (state.stats[song.id]) state.stats[song.id].spots = {}; await saveProgress(); await saveStats(); route(); } }),
+    item('trash', 'Delete song', async () => { if (await confirmSheet('Delete this song?', `"${song.title}" and its practice progress will be removed from this phone.`, 'Delete', true)) { await songs.del(song.id); await meta.del(`crops:${song.id}`); delete state.progress[song.id]; delete state.stats[song.id]; await saveProgress(); await saveStats(); toast('Song deleted'); back('#/'); } })));
 }
 
 function details(song) {

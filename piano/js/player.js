@@ -1,6 +1,7 @@
 // The playing screen: moving sheet music, keyboard, transport, and the guided practice steps.
-import { el, icon, iconBtn, btn, sheet, toast, seg, toggleRow, sheetOpen, vibrate, settle } from './ui.js';
-import { state, saveSettings, saveKeys, logPractice } from './store.js';
+import { el, icon, iconBtn, btn, sheet, toast, seg, toggleRow, sheetOpen, vibrate, settle, plural } from './ui.js';
+import { state, saveSettings, saveKeys, saveStats, logPractice } from './store.js';
+import { Tally, plain, troubles, parseNotes, hushTrouble, sayTrouble, addTime } from './stats.js';
 import { compile, playOrder, barNo } from './model.js';
 import { ScoreView, readTheme } from './score.js';
 import { KeysView } from './keys.js';
@@ -36,12 +37,22 @@ export function openPlayer(song, params, home = null) {
   carry = null;
   // Bars of one's own choice, round and round; or one slow spot with its neighbours.
   const spot = params.has('spot') && song.bars[+params.get('spot')] ? +params.get('spot') : null;
-  const chosen = guided || home ? [] : spot != null ? [spot - 1, spot, spot + 1].filter((i) => song.bars[i]) : parseBars(params.get('bars'), song.bars.length);
+  // Only a few notes that keep slipping, from beat to beat.
+  let notes = !guided && !home ? parseNotes(params.get('notes'), song.bars.length) : null;
+  const chosen = guided || home ? [] : notes ? notes.bars : spot != null ? [spot - 1, spot, spot + 1].filter((i) => song.bars[i]) : parseBars(params.get('bars'), song.bars.length);
   const own = chosen.length ? chosen : null;
   const listen = !guided && !own && params.get('listen') === '1';
   // Parts are practised as written; the whole song follows its repeat signs.
   const all = compile(song, playOrder(song, !guided && song.playRepeats !== false));
   const comp = own ? compile(song, own, true) : all;
+  if (notes) {
+    const z = comp.bars[comp.bars.length - 1];
+    notes.range = [comp.bars[0].t + notes.a, Math.min(comp.end, z.t + notes.b)];
+    if (!comp.notes.some((n) => n.t >= notes.range[0] && n.t < notes.range[1])) notes = null; // the song has changed since
+  }
+  const cameFrom = notes && from?.ret; // where to go on afterwards
+  const written = home || listen ? null : plain(song);
+  const tally = written && new Tally(song, comp);
   const hasHand = { R: comp.notes.some((n) => n.hand === 'R'), L: comp.notes.some((n) => n.hand === 'L') };
 
   const eng = new Engine(sound);
@@ -86,7 +97,10 @@ export function openPlayer(song, params, home = null) {
   const ladder = el('span.ladder', { hidden: true });
   const hardB = btn('Too hard', () => rate('hard'), 'ghost slim');
   const okB = btn('Got it', () => rate('ok'), 'slim', 'check');
-  const guide = el('div.guide', { hidden: !guided }, hardB, okB);
+  const doneB = btn('Done', () => leaveNotes(), 'slim', 'check');
+  const guide = el('div.guide', { hidden: !guided && !notes }, ...(notes ? [doneB] : [hardB, okB]));
+  // Appears by itself when the same notes keep slipping; the music goes on underneath.
+  const offer = el('div.offer', { hidden: true });
   const barsB = btn('Bars', () => barsSheet(), 'ghost slim barsb', 'loop');
   barsB.setAttribute('aria-label', 'Choose other bars');
   // Practice: the app listens and goes faster when it went well. Free play: it may listen too, but the speed stays and nothing interrupts.
@@ -103,7 +117,7 @@ export function openPlayer(song, params, home = null) {
 
   const node = el('main.player',
     el('div.ptop', iconBtn('back', 'Back', () => back(`#/song/${(home || song).id}`)), title, guide),
-    el('div.pscore', canvas, count, ladder, hint),
+    el('div.pscore', canvas, count, ladder, el('div.pfoot', hint, offer)),
     el('div.prow', listen ? null : modeB, home || listen ? strip : el('div.barrow', prevBars, barList, nextBars), home ? null : barsB),
     el('div.pctl', el('div.grp.hands', lh, rh), el('div.grp.trans', prevB, playB, nextB), el('div.grp.more', moreB), el('div.grp.spd', slowerB, speedB, fasterB), el('div.grp.tog', bandB, clickB, listen ? null : hearB)),
     kcanvas);
@@ -298,7 +312,7 @@ export function openPlayer(song, params, home = null) {
     modeB.set(S.free ? 'free' : 'practice');
     for (const [b, on] of [[bandB, eng.opts.backing], [clickB, eng.opts.click], [hearB, coach.listening && !coach.passive]]) b.setAttribute('aria-pressed', String(!!on));
     title.replaceChildren(el('b', guided ? steps[stepI]?.label || '' : own ? cap(sayBars(song, own)) : song.title),
-      el('small', guided ? (mixing ? `Mix, part ${chunk.n}` : `Part ${chunk.n}, step ${stepI + 1}/${steps.length}`) : home ? 'Tricky keys, a new tune each time' : own ? song.title : song.composer || 'Whole song'));
+      el('small', guided ? (mixing ? `Mix, part ${chunk.n}` : `Part ${chunk.n}, step ${stepI + 1}/${steps.length}`) : home ? 'Tricky keys, a new tune each time' : notes ? 'Tricky notes' : own ? song.title : song.composer || 'Whole song'));
     if (guided) {
       climb();
       okB.replaceChildren(...(learned() ? [el('span', 'Next'), el('i', { html: icon('right', 18) })] : [el('i', { html: icon('check', 20) }), el('span', 'Got it')]));
@@ -321,6 +335,14 @@ export function openPlayer(song, params, home = null) {
   function showHint(t) { hint.textContent = t; hint.hidden = false; }
 
   let began = 0;
+  let heardAt = 0;
+  let spent = 0;
+  /** Practice time counts while music plays. If the app listens and hears nothing for long, nobody is practising. */
+  function heardNow() {
+    const now = performance.now();
+    if (began) spent += Math.min(coach.listening && !coach.passive ? 60 : Infinity, (now - heardAt) / 1000);
+    heardAt = now;
+  }
   let lock = null;
   /** Keep the screen on while music plays or the app listens. */
   async function awake() {
@@ -346,11 +368,13 @@ export function openPlayer(song, params, home = null) {
     eng.toggle();
   }
   eng.on.state = () => {
-    if (eng.playing) { began = performance.now(); if (own) progressOf(song.id).last = Date.now(); }
+    if (eng.playing) { began = heardAt = performance.now(); spent = 0; if (own) progressOf(song.id).last = Date.now(); }
     else {
       keepWaits();
-      if (began) logPractice((performance.now() - began) / 1000);
+      if (began && !listen) { heardNow(); logPractice(spent); addTime((home || song).id, spent); }
       began = 0;
+      tally?.stop();
+      if (!listen) saveStats();
       keysAt = null;
     }
     awake();
@@ -528,14 +552,46 @@ export function openPlayer(song, params, home = null) {
       el('div.lab', el('span', 'Note names on the keys'), seg([['off', 'None'], ['c', 'Only C'], ['all', 'All']], S.names, (v) => { S.names = v; saveSettings(); keys.names = v; keys.draw(); }, 'Note names'))]);
   }
   let ownKnown = false; // the notes of these bars were learned before
-  const keepOwn = () => { keepChoice(progressOf(song.id), formatBars(own), eng.speed, ownKnown); saveProgress(); };
+  const keepOwn = () => { if (notes) return; keepChoice(progressOf(song.id), formatBars(own), eng.speed, ownKnown); saveProgress(); };
   /** Switch to something else in this song without leaving the player. */
   function switchTo(q, play) {
     const hash = `#/play/${song.id}${q}`;
     const whole = !q;
-    carry = { hash, play, scroll: barList.scrollLeft, speed: listen ? null : eng.speed, hands: listen || (whole && guided) ? null : { ...eng.hands }, at: whole && own ? own[0] : null };
+    carry = { hash, play, scroll: barList.scrollLeft, speed: listen ? null : cameFrom?.speed || eng.speed, hands: listen || (whole && guided) ? null : { ...eng.hands }, at: whole && own ? own[0] : null };
     go(hash, true);
   }
+  // --- Notes that keep slipping ---
+  const slipped = new Set(); // where it went wrong since this page was opened
+  let offered = '';
+  function look() {
+    if (!tally || notes || mixing) return;
+    const here = own || guided ? new Set(own || chunk && Array.from({ length: chunk.to - chunk.from + 1 }, (_, i) => chunk.from + i)) : null;
+    const x = troubles(song, { comp: written, hands: eng.hands, quiet: true }).find((c) => c.keys.some((k) => slipped.has(k)) && (!here || c.bars.some((b) => here.has(b))));
+    const sig = x ? `${x.q}|${x.count}` : '';
+    if (sig === offered) return;
+    offered = sig;
+    offer.hidden = !x;
+    node.classList.toggle('offers', !!x);
+    if (!x) return;
+    offer.replaceChildren(
+      el('button', { type: 'button', onclick: () => toNotes(x) }, el('span', `${plural(x.count, 'note')} in ${sayTrouble(song, x)} ${x.count === 1 ? 'keeps' : 'keep'} slipping`), el('b', 'Practice')),
+      iconBtn('close', 'Not now', () => { hushTrouble(song.id, x.keys); look(); }));
+  }
+  function toNotes(x) {
+    const hash = `#/play/${song.id}?notes=${x.q}`;
+    const ret = { hash: location.hash, speed: eng.speed, hands: { ...eng.hands }, at: guided || own ? null : comp.bars[Math.max(0, comp.barAtTick(spotNow() + 1))].bi };
+    carry = { hash, ret, play: eng.playing, hands: ret.hands, speed: Math.max(0.3, Math.round(eng.speed * 14) / 20) };
+    go(hash, true);
+  }
+  /** Back to where the slips were noticed. */
+  function leaveNotes() {
+    const r = cameFrom;
+    if (!r) { back(`#/song/${song.id}`); return; }
+    carry = { hash: r.hash, play: eng.playing, speed: r.speed, hands: guided ? null : r.hands, at: r.at };
+    go(r.hash, true);
+  }
+  let sits = 0; // clean rounds of these notes in a row
+
   // --- The row of bars ---
   const allB = el('button.barb.all', { type: 'button', onclick: () => { if (guided || own) switchTo('', eng.playing); } }, 'All');
   allB.setAttribute('aria-label', 'Whole song');
@@ -551,7 +607,7 @@ export function openPlayer(song, params, home = null) {
       const no = barNo(song, i);
       const b = el('button.barb', { type: 'button', onclick: () => {
         if (held) { held = false; return; }
-        if (own?.length === 1 && own[0] === i) { toast('Hold another number to add it. "All" is the whole song.', 2600); return; }
+        if (!notes && own?.length === 1 && own[0] === i) { toast('Hold another number to add it. "All" is the whole song.', 2600); return; }
         switchTo(`?bars=${i + 1}`, eng.playing);
       } }, no ? String(no) : 'Up');
       b.setAttribute('aria-label', no ? `Bar ${no}` : 'Upbeat');
@@ -700,10 +756,16 @@ export function openPlayer(song, params, home = null) {
     busy: () => sheetOpen(),
     go: () => { const f = onHigh; onHigh = null; f?.(); },
     begin: () => { score.marks.clear(); bars.clear(); lastDraw = ''; },
-    speed: (d) => { if (d > 0 && moveOn) { moveOn = false; nextPart(); } else nudge(d); },
+    speed: (d) => { if (d > 0 && moveOn) { moveOn = false; if (notes) leaveNotes(); else nextPart(); } else nudge(d); },
     ok: (t) => mark(t, 'good'),
     bad: (t) => { mark(t, 'mark'); bars.set(t.bar, (bars.get(t.bar) || 0) + 1); },
-    wrong: (m) => { if (!keys.held.has(m)) keys.flash([m], 'wrong', 700); else { keys.wrong.add(m); keys.draw(); } },
+    heard: (t, how) => {
+      if (how !== 'miss') heardNow();
+      const k = tally?.note(t, how, coach.ears === 'cable');
+      if (k) slipped.add(k);
+      if (k || offered) look();
+    },
+    wrong: (m) => { heardNow(); if (!keys.held.has(m)) keys.flash([m], 'wrong', 700); else { keys.wrong.add(m); keys.draw(); } },
     key: (t, hard) => { if (t.need.size === 1 && t.notes.length === 1) { noteKey(t.notes[0].midi, t.notes[0].hand, hard); keysNew = true; } },
     round: played,
   });
@@ -744,6 +806,15 @@ export function openPlayer(song, params, home = null) {
     const { clean, perfect } = judge(r, coach.ears === 'mic' && coach.mode === 'keep');
     const right = `${r.ok} of ${r.n} right`;
     if (home) { if (clean && !S.free && ++known >= 3) { eng.pause(); drillDone(); } return; }
+    if (notes && (S.free || coach.mode === 'keep')) {
+      sits = clean ? sits + 1 : 0;
+      if (sits === 3) {
+        moveOn = true;
+        vibrate([15, 60, 25]);
+        toast(`Three clean rounds. ${coach.keys.length ? 'The highest key takes you back.' : 'Tap "Done" to go back.'}`, 4000);
+        return;
+      }
+    }
     if (!climbs()) return;
     if (!guided && !eng.opts.loop) return; // the end of the song has its own say
     if (coach.mode === 'wait') { // learning the notes
@@ -940,7 +1011,8 @@ export function openPlayer(song, params, home = null) {
           const old = choicesOf(progressOf(song.id), song.bars.length).find((x) => x.b === formatBars(own));
           const kept = old?.v;
           ownKnown = !!old?.k;
-          setSpeed(kept ? Math.max(0.3, kept) : from?.speed || Math.min(eng.speed, 0.6));
+          if (notes) { eng.setRange(...notes.range); score.range = [...notes.range]; keys.fit(comp.notes.filter((n) => n.t >= notes.range[0] && n.t < notes.range[1])); eng.seek(notes.range[0]); }
+          setSpeed(notes ? from?.speed || Math.max(0.3, Math.min(0.5, eng.speed)) : kept ? Math.max(0.3, kept) : from?.speed || Math.min(eng.speed, 0.6));
           keepOwn();
         } else if (from?.at != null) eng.seek(bar(Math.max(0, comp.order.indexOf(from.at))).t);
         if (from?.hands && ['R', 'L'].some((h) => from.hands[h] && hasHand[h])) setHands({ R: from.hands.R && hasHand.R, L: from.hands.L && hasHand.L });

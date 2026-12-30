@@ -31,12 +31,12 @@ export const meta = {
 };
 
 const DEFAULTS = { theme: 'auto', names: 'c', fingers: true, backing: true, style: null, click: false, countIn: true, notes: 'off', landscape: true, zoom: 1, goal: 0.8, climb: true, hear: 'off', free: true, practice: 'wait', freeHear: 'keep', keysSize: 61, speedKeys: true, phones: false, strict: 'normal' };
-export const state = { settings: { ...DEFAULTS }, progress: {}, log: {}, keys: {} };
+export const state = { settings: { ...DEFAULTS }, progress: {}, log: {}, keys: {}, stats: {} };
 
 /** Practice needs to listen; without that it is Free play. */
 function tidyMode() { if (state.settings.hear === 'off') state.settings.free = true; }
 export async function loadState() {
-  const [s, p, l, k] = await Promise.all(['settings', 'progress', 'log', 'keys'].map(meta.get));
+  const [s, p, l, k, z] = await Promise.all(['settings', 'progress', 'log', 'keys', 'stats'].map(meta.get));
   Object.assign(state.settings, s);
   if (s && !('free' in s)) { // before Free play could listen, listening always meant Practice
     state.settings.free = (s.hear || 'off') === 'off';
@@ -46,9 +46,11 @@ export async function loadState() {
   state.progress = p || {};
   state.log = l || {};
   state.keys = k || {};
+  state.stats = z || {};
 }
 export const saveSettings = () => meta.put('settings', { ...state.settings });
 export const saveKeys = () => meta.put('keys', state.keys);
+export const saveStats = () => meta.put('stats', state.stats);
 export const saveProgress = () => meta.put('progress', state.progress);
 
 export const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -63,7 +65,7 @@ export async function exportBackup() {
   const all = await songs.all();
   const crops = {};
   for (const s of all) { const c = await meta.get(`crops:${s.id}`); if (c) crops[s.id] = c; }
-  return JSON.stringify({ kanade: 1, songs: all, progress: state.progress, log: state.log, keys: state.keys, settings: state.settings, crops });
+  return JSON.stringify({ kanade: 1, songs: all, progress: state.progress, log: state.log, keys: state.keys, stats: state.stats, settings: state.settings, crops });
 }
 /** A song from a file may be damaged: keep it only if the app can work with it. */
 export function cleanSong(s) {
@@ -110,6 +112,16 @@ export async function importBackup(data, force = false) {
   tidyMode();
   for (const [k, v] of Object.entries(data.log || {})) state.log[k] = Math.max(state.log[k] || 0, +v || 0);
   for (const [m, k] of Object.entries(data.keys || {})) if (+m >= 21 && +m <= 108 && k?.n > (state.keys[m]?.n || 0) && k.bad >= 0) state.keys[m] = { n: +k.n, bad: +k.bad, hand: k.hand === 'L' ? 'L' : 'R' };
-  await Promise.all([saveProgress(), saveSettings(), saveKeys(), meta.put('log', state.log)]);
+  const fine = (a) => Array.isArray(a) && a.slice(0, 3).every((x) => Number.isFinite(x) && x >= 0);
+  for (const [id, z] of Object.entries(data.stats || {})) {
+    if (!z || typeof z !== 'object') continue;
+    const own = (state.stats[id] ||= {});
+    own.days ||= {}; own.spots ||= {};
+    for (const [d, v] of Object.entries(z.days || {})) if (/^\d{4}-\d\d-\d\d$/.test(d) && fine(v) && v[3] >= 0 && !(own.days[d]?.[0] >= v[0])) own.days[d] = v.slice(0, 4);
+    if (Object.keys(own.spots).length || !Number.isInteger(z.of)) continue; // what this phone heard is the newer
+    own.of = z.of;
+    for (const [k, v] of Object.entries(z.spots || {})) if (/^\d+\.\d+$/.test(k) && fine(v)) own.spots[k] = [v[0], v[1], v[2], ['R', 'L'].includes(v[3]) ? v[3] : 'RL'];
+  }
+  await Promise.all([saveProgress(), saveSettings(), saveKeys(), saveStats(), meta.put('log', state.log)]);
   return { n, kept };
 }

@@ -91,6 +91,7 @@ export class Coach {
     this.starting = false;
     if (!eng.playing) return;
     this.on.ok(t);
+    this.on.heard?.(t, 'ok');
     this.aim = null;
     if (this.mode === 'wait') { this.tally = { n: 1, ok: 1, bad: 0, hard: 0 }; eng.accept(false, at); } else { this.begin(eng.cur); this.tally.ok = 1; this.j = 1; this.look(this.list[1] || null, at + LAG + 0.05); }
   }
@@ -114,6 +115,7 @@ export class Coach {
       if (slips) q.bad++; else q.ok++;
       if (slips || slow) q.hard++;
       this.on.key(t, slips > 0 || slow);
+      this.on.heard?.(t, slips ? 'slip' : slow ? 'slow' : 'ok');
       if (!this.eng.targets.length) this.done();
       return;
     }
@@ -121,6 +123,7 @@ export class Coach {
     this.tally.ok++;
     this.on.ok(t);
     this.on.key(t, false);
+    this.on.heard?.(t, this.slips ? 'slip' : 'ok');
     this.j++;
     this.look(this.list[this.j] || null);
   }
@@ -160,6 +163,7 @@ export class Coach {
       const late = Math.min(0.6, Math.max(0.16, (nx ? this.due(nx) - d : 1) * 0.55));
       if (this.sound.now < d + late + (this.ears === 'mic' ? LAG + 0.2 : 0)) return;
       if (this.slips) { this.tally.bad++; this.on.bad(t); this.on.key(t, true); }
+      this.on.heard?.(t, this.slips ? 'bad' : 'miss');
       this.j++;
       this.look(this.list[this.j] || null, d + late + LAG);
     }
@@ -171,6 +175,7 @@ export class Coach {
     this.eng.accept(true);
     this.aim = null;
     if (!t) return;
+    this.on.heard?.(t, 'miss');
     const q = (this.tally ||= { n: 0, ok: 0, bad: 0, hard: 0 });
     q.n++; q.bad++; q.hard++;
     if (!this.eng.targets.length) this.done();
