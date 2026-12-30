@@ -30,12 +30,19 @@ export const meta = {
   del: (k) => tx('meta', 'readwrite', (s) => s.delete(k)),
 };
 
-const DEFAULTS = { theme: 'auto', names: 'c', fingers: true, backing: true, style: null, click: false, countIn: true, notes: 'off', landscape: true, zoom: 1, goal: 0.8, climb: true, hear: 'off', practice: 'wait', keysSize: 61, speedKeys: true, phones: false, strict: 'normal' };
+const DEFAULTS = { theme: 'auto', names: 'c', fingers: true, backing: true, style: null, click: false, countIn: true, notes: 'off', landscape: true, zoom: 1, goal: 0.8, climb: true, hear: 'off', free: true, practice: 'wait', freeHear: 'keep', keysSize: 61, speedKeys: true, phones: false, strict: 'normal' };
 export const state = { settings: { ...DEFAULTS }, progress: {}, log: {}, keys: {} };
 
+/** Practice needs to listen; without that it is Free play. */
+function tidyMode() { if (state.settings.hear === 'off') state.settings.free = true; }
 export async function loadState() {
   const [s, p, l, k] = await Promise.all(['settings', 'progress', 'log', 'keys'].map(meta.get));
   Object.assign(state.settings, s);
+  if (s && !('free' in s)) { // before Free play could listen, listening always meant Practice
+    state.settings.free = (s.hear || 'off') === 'off';
+    if (state.settings.free && s.micKnown) state.settings.hear = 'keep';
+  }
+  tidyMode();
   state.progress = p || {};
   state.log = l || {};
   state.keys = k || {};
@@ -97,8 +104,10 @@ export async function importBackup(data, force = false) {
   }
   if (['band', 'pad', 'beat'].includes(data.settings?.style)) state.settings.style = data.settings.style;
   for (const k of Object.keys(DEFAULTS)) if (typeof data.settings?.[k] === typeof DEFAULTS[k]) state.settings[k] = data.settings[k];
-  const only = { goal: [0.7, 0.8, 0.9, 1], hear: ['off', 'wait', 'keep'], practice: ['wait', 'keep'], keysSize: [49, 61, 76, 88], strict: ['easy', 'normal', 'strict'] };
+  const only = { goal: [0.7, 0.8, 0.9, 1], hear: ['off', 'wait', 'keep'], practice: ['wait', 'keep'], freeHear: ['off', 'wait', 'keep'], keysSize: [49, 61, 76, 88], strict: ['easy', 'normal', 'strict'] };
   for (const k of Object.keys(only)) if (!only[k].includes(state.settings[k])) state.settings[k] = DEFAULTS[k];
+  if (data.settings && !('free' in data.settings)) state.settings.free = state.settings.hear === 'off';
+  tidyMode();
   for (const [k, v] of Object.entries(data.log || {})) state.log[k] = Math.max(state.log[k] || 0, +v || 0);
   for (const [m, k] of Object.entries(data.keys || {})) if (+m >= 21 && +m <= 108 && k?.n > (state.keys[m]?.n || 0) && k.bad >= 0) state.keys[m] = { n: +k.n, bad: +k.bad, hand: k.hand === 'L' ? 'L' : 'R' };
   await Promise.all([saveProgress(), saveSettings(), saveKeys(), meta.put('log', state.log)]);

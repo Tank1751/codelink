@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import './helpers.js';
 import { song } from './helpers.js';
-import { parseBars, formatBars, sayBars, runs, keepChoice, choicesOf } from '../js/bars.js';
+import { parseBars, formatBars, sayBars, runs, keepChoice, choicesOf, shiftBars } from '../js/bars.js';
 import { compile } from '../js/model.js';
 
 test('a choice of bars is read, written and put in order', () => {
@@ -47,4 +47,14 @@ test('the last five choices are kept, newest first, broken ones are ignored', ()
   assert.deepEqual(choicesOf({ own: [null, 3, { b: 5 }, { b: '9-12' }, { b: '1-2' }] }, 10).map((x) => x.b), ['1-2']);
   assert.deepEqual(choicesOf({ own: 'x' }, 10), []);
   assert.deepEqual(choicesOf(undefined, 10), []);
+});
+
+test('the whole choice moves on, up to the ends of the song', () => {
+  assert.deepEqual(shiftBars([4, 5], 1, 10), [6, 7]);
+  assert.deepEqual(shiftBars([4, 5], -1, 10), [2, 3]);
+  assert.deepEqual(shiftBars([1, 2, 3], -1, 10), [0]);
+  assert.deepEqual(shiftBars([5, 6, 7], 1, 10), [8, 9]);
+  assert.equal(shiftBars([9], 1, 10), null);
+  assert.equal(shiftBars([0, 4], -1, 10), null);
+  assert.deepEqual(shiftBars([2, 6], 1, 10), [7, 8]);
 });

@@ -35,6 +35,15 @@ export function sayBars(song, list) {
   return `${up ? 'upbeat, ' : ''}${rs.length === 1 && rs[0][0] === rs[0][1] ? 'bar' : 'bars'} ${text}${left ? ` and ${left} more` : ''}`;
 }
 
+/** The bars before (d -1) or after (d 1) a choice, as many as it has; null at the end of the song. */
+export function shiftBars(list, d, count) {
+  const a = Math.min(...list);
+  const b = Math.max(...list);
+  const from = d > 0 ? b + 1 : Math.max(0, a - list.length);
+  const to = d > 0 ? Math.min(count - 1, b + list.length) : a - 1;
+  return from > to ? null : Array.from({ length: to - from + 1 }, (_, i) => from + i);
+}
+
 /** The choices used last for a song come first, each with the speed it was left at. known: the notes were learned already. */
 export function keepChoice(sp, bars, speed, known = false) {
   const old = (Array.isArray(sp.own) ? sp.own : []).filter((x) => x && x.b !== bars);
