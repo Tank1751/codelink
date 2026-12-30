@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the widget picker shows.  -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_card"
+    android:clipToOutline="true"
+    android:orientation="vertical"
+    android:padding="14dp"
+    android:theme="@android:style/Theme.DeviceDefault.DayNight">
+
+    <LinearLayout
+        android:id="@+id/header"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="3dp"
+        android:layout_marginEnd="3dp"
+        android:layout_marginBottom="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:id="@+id/header_text"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/title"
+                android:text="How was your day?"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:textColor="@color/ink"
+                android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/subtitle"
+                android:text="One tap, 1 to 10"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/ink_soft"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/pill"
+            android:text="Add a note"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/pill"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center"
+            android:maxLines="1"
+            android:maxWidth="190dp"
+            android:minHeight="36dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:textColor="@color/ink"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/cell1"
+            style="@style/Cell"
+            android:backgroundTint="#A92B35"
+            android:text="1"
+            android:textColor="#FFFFFF" />
+
+        <TextView
+            android:id="@+id/cell2"
+            style="@style/Cell"
+            android:backgroundTint="#CB4438"
+            android:text="2"
+            android:textColor="#FFFFFF" />
+
+        <TextView
+            android:id="@+id/cell3"
+            style="@style/Cell"
+            android:backgroundTint="#E0683A"
+            android:text="3"
+            android:textColor="#16211B" />
+
+        <TextView
+            android:id="@+id/cell4"
+            style="@style/Cell"
+            android:backgroundTint="#EF9A50"
+            android:text="4"
+            android:textColor="#16211B" />
+
+        <TextView
+            android:id="@+id/cell5"
+            style="@style/Cell"
+            android:backgroundTint="#F5BE58"
+            android:text="5"
+            android:textColor="#16211B" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/cell6"
+            style="@style/Cell"
+            android:backgroundTint="#DDDF85"
+            android:text="6"
+            android:textColor="#16211B" />
+
+        <TextView
+            android:id="@+id/cell7"
+            style="@style/Cell"
+            android:backgroundTint="#AFD373"
+            android:text="7"
+            android:textColor="#16211B" />
+
+        <TextView
+            android:id="@+id/cell8"
+            style="@style/Cell"
+            android:backgroundTint="#7DBE6E"
+            android:text="8"
+            android:textColor="#16211B" />
+
+        <TextView
+            android:id="@+id/cell9"
+            style="@style/Cell"
+            android:backgroundTint="#479F62"
+            android:text="9"
+            android:textColor="#16211B" />
+
+        <TextView
+            android:id="@+id/cell10"
+            style="@style/Cell"
+            android:backgroundTint="#1C7A4D"
+            android:text="10"
+            android:textColor="#FFFFFF" />
+    </LinearLayout>
+</LinearLayout>

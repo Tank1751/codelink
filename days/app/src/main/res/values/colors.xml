@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="page">#E6EEE9</color>
+    <color name="card">#FFFFFF</color>
+    <color name="ink">#16211B</color>
+    <color name="ink_soft">#5A6860</color>
+    <color name="empty">#E4E9E6</color>
+    <color name="future">#F2F5F3</color>
+    <color name="pill">#EAF0EC</color>
+    <color name="icon_back">#EAF1EC</color>
+    <color name="accent">#1F7A4C</color>
+</resources>

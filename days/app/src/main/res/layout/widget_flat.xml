@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widget when it is only one or so rows high: all numbers side by side. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_card"
+    android:clipToOutline="true"
+    android:orientation="vertical"
+    android:padding="14dp"
+    android:theme="@android:style/Theme.DeviceDefault.DayNight">
+
+    <LinearLayout
+        android:id="@+id/header"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="3dp"
+        android:layout_marginEnd="3dp"
+        android:layout_marginBottom="4dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:id="@+id/header_text"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:textColor="@color/ink"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/subtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/ink_soft"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/pill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/pill"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center"
+            android:maxLines="1"
+            android:maxWidth="190dp"
+            android:minHeight="26dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:textColor="@color/ink"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/cell1"
+            style="@style/Cell"
+            android:text="1" />
+
+        <TextView
+            android:id="@+id/cell2"
+            style="@style/Cell"
+            android:text="2" />
+
+        <TextView
+            android:id="@+id/cell3"
+            style="@style/Cell"
+            android:text="3" />
+
+        <TextView
+            android:id="@+id/cell4"
+            style="@style/Cell"
+            android:text="4" />
+
+        <TextView
+            android:id="@+id/cell5"
+            style="@style/Cell"
+            android:text="5" />
+
+        <TextView
+            android:id="@+id/cell6"
+            style="@style/Cell"
+            android:text="6" />
+
+        <TextView
+            android:id="@+id/cell7"
+            style="@style/Cell"
+            android:text="7" />
+
+        <TextView
+            android:id="@+id/cell8"
+            style="@style/Cell"
+            android:text="8" />
+
+        <TextView
+            android:id="@+id/cell9"
+            style="@style/Cell"
+            android:text="9" />
+
+        <TextView
+            android:id="@+id/cell10"
+            style="@style/Cell"
+            android:text="10" />
+    </LinearLayout>
+</LinearLayout>

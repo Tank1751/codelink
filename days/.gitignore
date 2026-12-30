@@ -1,0 +1,12 @@
+.gradle/
+.kotlin/
+.idea/
+build/
+local.properties
+captures/
+*.iml
+*.apk
+*.aab
+*.jks
+*.keystore
+!daytint.apk

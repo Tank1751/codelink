@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Daytint</string>
+    <string name="widget_label">Rate your day</string>
+    <string name="widget_description">Tap a number from 1 to 10. Make it taller to see your whole year.</string>
+</resources>
