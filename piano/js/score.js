@@ -11,6 +11,33 @@ export function readTheme(el = document.documentElement) {
   return { paper: v('--score'), ink: v('--score-ink'), line: v('--score-line'), soft: v('--score-soft'), R: v('--rh'), L: v('--lh'), mark: v('--mark'), good: v('--good'), on: v('--on-hand') };
 }
 
+/** A line with little ends below the staff, for bars that were there before. The words stay in view while the line passes. */
+export function repeatLine(ctx, { x0, x1, y, text, color, paper, size, min = -1e9, ends = [true, true], alpha = 1 }) {
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.fillRect(x0, y - 0.75, x1 - x0, 1.5);
+  if (ends[0]) ctx.fillRect(x0, y - 7, 1.5, 7.5);
+  if (ends[1]) ctx.fillRect(x1 - 1.5, y - 7, 1.5, 7.5);
+  ctx.font = `600 ${size}px ${UI}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  let t = text;
+  const room = x1 - x0 - 20;
+  if (ctx.measureText(t).width > room) t = t.replace('Right hand as in', 'Right:').replace(', left hand as in', ', left:').replace('Left hand as in', 'Left:').replace('Same as', '=');
+  const w = ctx.measureText(t).width;
+  if (w <= room) {
+    const x = Math.max(x0 + 10, Math.min(min, x1 - w - 10));
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = paper;
+    ctx.fillRect(x - 4, y - size * 0.6, w + 8, size * 1.2);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.fillText(t, x, y + size * 0.05);
+  }
+  ctx.textBaseline = 'alphabetic';
+  ctx.globalAlpha = 1;
+}
+
 export class ScoreView {
   constructor(canvas) {
     this.canvas = canvas;
@@ -18,6 +45,7 @@ export class ScoreView {
     this.theme = readTheme();
     this.hands = { R: true, L: true };
     this.range = null;
+    this.reps = []; // stretches that were there before, see repeats.js
     this.marks = new Map(); // note -> 'good' or 'mark', from listening
     this.zoom = 1;
     this.fingers = true;
@@ -46,7 +74,7 @@ export class ScoreView {
     this.canvas.width = Math.round(r.width * dpr);
     this.canvas.height = Math.round(r.height * dpr);
     if (!this.lay) return;
-    const units = this.lay.maxY - this.lay.minY + 1.6; // room for bar numbers
+    const units = this.lay.maxY - this.lay.minY + 1.6 + (this.reps.length ? 1.7 : 0); // room for bar numbers and repeats
     this.sp = Math.max(5, Math.min(this.maxSp, r.height / units));
     this.top = (r.height - units * this.sp) / 2 + (1.4 - this.lay.minY) * this.sp;
     const bar = this.comp.bars[0];
@@ -164,6 +192,20 @@ export class ScoreView {
         ctx.fillRect(x - 0.95 * sp, Y(0), Math.max(1, 0.16 * sp), Y(lay.topL + 4) - Y(0));
         ctx.fillRect(x - 0.5 * sp, Y(0), 0.5 * sp, Y(lay.topL + 4) - Y(0));
         ctx.globalAlpha = 1;
+      }
+    }
+    // Bars that were there before
+    if (this.reps.length) {
+      const y = Math.min(this.h - 9, Y(lay.maxY + 0.75));
+      for (let i = first; i < bars.length && X(bars[i].x0) < right;) {
+        const rep = this.reps.find((r) => r.from <= this.comp.bars[i].bi && this.comp.bars[i].bi <= r.to);
+        if (!rep) { i++; continue; }
+        const goes = (k) => k > 0 && k < bars.length && !this.comp.bars[k].jump && this.comp.bars[k].bi === this.comp.bars[k - 1].bi + 1 && this.comp.bars[k].bi > rep.from && this.comp.bars[k].bi <= rep.to;
+        let a = i; while (goes(a)) a--;
+        let z = i; while (goes(z + 1)) z++;
+        repeatLine(ctx, { x0: X(bars[a].x0 - 0.8), x1: X(bars[z].x1 - 1.5), y, text: rep.text, color: rep.hand ? T[rep.hand] : T.ink, paper: T.paper, size: Math.max(11, 1.2 * sp), min: this.pin + 10,
+          ends: [this.comp.bars[a].bi === rep.from, this.comp.bars[z].bi === rep.to], alpha: inRange(bars[i].t) || inRange(bars[z].t) ? 1 : 0.3 });
+        i = z + 1;
       }
     }
     this.pinned(tick, { Y, sp, music, T, crisp, lw });

@@ -35,6 +35,15 @@ export function sayBars(song, list) {
   return `${up ? 'upbeat, ' : ''}${rs.length === 1 && rs[0][0] === rs[0][1] ? 'bar' : 'bars'} ${text}${left ? ` and ${left} more` : ''}`;
 }
 
+/** Like sayBars, but whole parts are called parts: "parts 1–3, 5". */
+export function sayChoice(song, list, chunks) {
+  const set = new Set(list);
+  const ps = chunks.filter((c) => !c.empty && Array.from({ length: c.to - c.from + 1 }, (_, i) => c.from + i).every((i) => set.has(i)));
+  if (ps.length < 2 || ps.reduce((s, c) => s + c.to - c.from + 1, 0) !== set.size) return sayBars(song, list);
+  const rs = runs(ps.map((c) => c.n));
+  return `parts ${rs.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join(', ')}`;
+}
+
 /** The bars before (d -1) or after (d 1) a choice, as many as it has; null at the end of the song. */
 export function shiftBars(list, d, count) {
   const a = Math.min(...list);

@@ -6,6 +6,9 @@ import { findIssues, compile, barNo } from './model.js';
 import { formatSongText, parseSongText } from './text.js';
 
 import { drawPrint } from './songprint.js';
+import { likeText } from './repeats.js';
+import { lastRun } from './through.js';
+import { reportSheet } from './report.js';
 import { nextUp, songPart, chunkState, planOf, speedOf, slowBars, hardKeys, mixable, goalOf, nextGoal, raiseGoal } from './practice.js';
 import { drillSong, keyText as keyLabel } from './drill.js';
 import { openPlayer } from './player.js';
@@ -193,6 +196,9 @@ function songPage(song) {
   if (!next) node.append(el('p.muted.tight', `You have learned every part at ${goal}%. Now play it from start to end${up ? ', then take it further' : ''}.`));
   node.append(el('div.row.lead', next ? btn('Practice', () => go(`#/play/${song.id}?chunk=${next.n}`), 'grow', 'play') : btn('Play all', playAll, 'grow', 'play'),
     next ? btn('Play all', playAll, 'ghost grow') : null, btn('Listen', () => go(`#/play/${song.id}?listen=1`), 'ghost grow')));
+  const run = lastRun(song);
+  const bad = run && (run.weak.length || run.shaky.length);
+  node.append(el('div.row', btn('Find my weak bars', () => go(`#/play/${song.id}?through=1`), 'ghost grow', 'check'), run ? btn(bad ? `Last time: ${plural(bad, 'bar')}` : 'Last time: none', () => reportSheet(song, chunks), 'ghost grow') : null));
   const mix = mixable(song.id, chunks);
   if (mix.length > 1 || (!next && up)) {
     node.append(el('div.row', mix.length > 1 ? btn('Mix learned parts', () => go(`#/play/${song.id}?chunk=${mix[Math.floor(Math.random() * mix.length)].n}&mix=1`), 'ghost grow', 'mix') : null,
@@ -224,7 +230,7 @@ function songPage(song) {
     const label = st.status === 'done' ? 'Learned' : st.status === 'faster' ? `Up to ${goal}%` : st.status === 'due' ? 'Refresh' : st.status === 'going' ? `Step ${Math.min(st.step + 1, steps(x).length)} of ${steps(x).length}` : '';
     list.append(el(`button.part${x === next ? '.is-next' : ''}${x.sameAs ? '.same' : ''}`, { type: 'button', onclick: () => go(`#/play/${song.id}?chunk=${x.sameAs || x.n}`) },
       el('span.num', String(x.n)),
-      el('span.part-t', el('b', cap(barsText(x))), el('small', x.sameAs ? `Same as part ${x.sameAs}` : x.reasons.length ? reasonText(x.reasons) : ['', 'Nothing tricky here', 'A bit more to play', 'A lot to play'][x.level])),
+      el('span.part-t', el('b', cap(barsText(x))), el('small', x.sameAs ? `Same as part ${x.sameAs}` : likeText(song, x) ? likeText(song, x) : x.reasons.length ? reasonText(x.reasons) : ['', 'Nothing tricky here', 'A bit more to play', 'A lot to play'][x.level])),
       el('span.part-r', label ? el(`small.st.${st.status}`, label) : null, x.sameAs ? null : level(x.level))));
   }
   node.append(list);

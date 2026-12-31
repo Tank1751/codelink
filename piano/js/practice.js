@@ -24,9 +24,20 @@ export function stepsFor(chunk, prev, goal = 0.8, top = 0) {
 /** How far this song's parts are taken for now. */
 export const goalOf = (songId) => state.progress[songId]?.goal || state.settings.goal || 0.8;
 export function planOf(songId, chunk, chunks) {
-  const p = state.progress[songId]?.chunks[chunk.id];
-  return stepsFor(chunk, chunks[chunk.n - 2], goalOf(songId), p?.done ? p.top || 1 : 0);
+  const ch = state.progress[songId]?.chunks || {};
+  const p = ch[chunk.id];
+  const steps = stepsFor(chunk, chunks[chunk.n - 2], goalOf(songId), p?.done ? p.top || 1 : 0);
+  if (steps[0].hands !== 'R' || steps[1]?.hands !== 'L') return steps;
+  // One hand alone is left out where the same notes were learned in another part, or if this person starts with both.
+  [['R', 0], ['L', 1]].forEach(([h, i]) => {
+    const twin = (chunk[`like${h}`] || []).map((n) => chunks[n - 1]).find((c) => c && ch[c.id] && (ch[c.id].done || (ch[c.id].step || 0) > i));
+    if (twin) steps[i].known = twin.n;
+    if (twin || state.settings.together) steps[i].skip = true;
+  });
+  return steps;
 }
+/** The next step from here that is not left out. */
+const from = (steps, i) => { let k = i; while (steps[k]?.skip) k++; return k; };
 /** Everything is learned: now take the whole song a bit faster. Returns the new goal, or 0 at full speed. */
 export function nextGoal(songId) { return GOALS.find((g) => g > goalOf(songId) + 0.001) || 0; }
 export function raiseGoal(songId) {
@@ -85,7 +96,7 @@ function modern(p, steps) {
 }
 export function chunkState(songId, chunk, steps) {
   const raw = progressOf(songId).chunks[chunk.id];
-  if (!raw) return { step: 0, ease: startEase(steps[0], songId), status: 'new', part: 0 };
+  if (!raw) { const step = from(steps, 0); return { step, ease: startEase(steps[step], songId), status: 'new', part: 0 }; }
   const p = modern(raw, steps);
   if (p.done && steps[0].faster) return { ...p, step: 0, ease: r2(steps[0].speed - p.top), status: 'faster', part: 1 };
   const due = p.done && Date.now() - p.last > 3 * DAY;
@@ -99,7 +110,7 @@ export function chunkState(songId, chunk, steps) {
  */
 export function markStep(songId, chunk, steps, result, speed = null) {
   const sp = progressOf(songId);
-  const p = modern((sp.chunks[chunk.id] ||= { step: 0, ease: startEase(steps[0], songId), hard: 0, v: 2 }), steps);
+  const p = modern((sp.chunks[chunk.id] ||= { step: from(steps, 0), ease: startEase(steps[from(steps, 0)], songId), hard: 0, v: 2 }), steps);
   p.last = sp.last = Date.now();
   const s = steps[p.done ? 0 : Math.min(p.step || 0, steps.length - 1)];
   if (p.done) {
@@ -115,7 +126,7 @@ export function markStep(songId, chunk, steps, result, speed = null) {
   if (['ok', 'leap', 'up'].includes(result)) {
     if (p.ease > 0.01) p.ease = Math.max(0, r2(s.speed - now - by)); // climb to the target speed first
     else {
-      p.step = (p.step || 0) + 1;
+      p.step = from(steps, (p.step || 0) + 1);
       if (p.step >= steps.length) { p.done = true; p.step = steps.length; p.ease = 0; p.top = goalOf(songId); } else p.ease = r2(steps[p.step].speed - steps[p.step].from);
     }
   }

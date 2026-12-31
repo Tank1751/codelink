@@ -278,7 +278,7 @@ export class Ear {
     const cut = Math.floor(((this.freq(this.need[0]) / 1.12) * N) / this.rate);
     let low = 0;
     for (let k = 19; k < cut; k++) low = Math.max(low, a[k] - Math.max(b[k - 1], b[k], b[k + 1]) * 1.2);
-    if (low < this.peak(a, this.freq(this.need[0])) * Ear.LOWER && this.certain > Ear.LONE) return true;
+    if (low < this.peak(a, this.freq(this.need[0])) * (this.certain > 2.5 ? 4 : Ear.LOWER) && this.certain > Ear.LONE) return true;
     this.expect(this.need);
     return false;
   }
@@ -466,4 +466,4 @@ export class Ear {
   }
 }
 // How sure it must be: one note, a note of a chord, and how much a better fitting wrong key counts against it.
-Ear.SINGLE = -0.3; Ear.CHORD = -0.8; Ear.RIVAL = 0.3; Ear.AGAIN = AGAIN; Ear.SURE = 0; Ear.OTHER = 1.5; Ear.BESIDE = 0.5; Ear.LONE = 0.3; Ear.LOWER = 0.7; Ear.RETRY = 1;
+Ear.SINGLE = -0.3; Ear.CHORD = -0.8; Ear.RIVAL = 0.3; Ear.AGAIN = AGAIN; Ear.SURE = 0; Ear.OTHER = 1.5; Ear.BESIDE = 0.5; Ear.LONE = 0; Ear.LOWER = 1.2; Ear.RETRY = 1;

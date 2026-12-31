@@ -2,6 +2,7 @@
 import { compile, beatTicks, barSignature, barInfo, barNo, evTicks } from './model.js';
 import { PPQ } from './theory.js';
 import { slicesFor } from './fingering.js';
+import { linkParts } from './repeats.js';
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 
@@ -212,6 +213,7 @@ export function makeChunks(song) {
   const mid = Math.max(0.22, Math.min(0.42, q(0.34)));
   const top = Math.max(0.42, Math.min(0.8, q(0.7)));
   for (const c of chunks) c.level = c.score >= top ? 3 : c.score >= mid ? 2 : 1;
+  linkParts(song, chunks);
   return { chunks, bars: diff, always };
 }
 

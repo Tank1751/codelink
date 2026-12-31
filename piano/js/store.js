@@ -30,7 +30,7 @@ export const meta = {
   del: (k) => tx('meta', 'readwrite', (s) => s.delete(k)),
 };
 
-const DEFAULTS = { theme: 'auto', names: 'c', fingers: true, backing: true, style: null, click: false, countIn: true, notes: 'off', landscape: true, zoom: 1, goal: 0.8, climb: true, hear: 'off', free: true, practice: 'wait', freeHear: 'keep', keysSize: 61, speedKeys: true, phones: false, strict: 'normal' };
+const DEFAULTS = { theme: 'auto', names: 'c', fingers: true, backing: true, style: null, click: false, countIn: true, notes: 'off', landscape: true, zoom: 1, goal: 0.8, climb: true, hear: 'off', free: true, together: false, repeats: true, paperSize: 1, practice: 'wait', freeHear: 'keep', keysSize: 61, speedKeys: true, phones: false, strict: 'normal' };
 export const state = { settings: { ...DEFAULTS }, progress: {}, log: {}, keys: {}, stats: {} };
 
 /** Practice needs to listen; without that it is Free play. */

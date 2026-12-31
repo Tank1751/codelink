@@ -263,7 +263,7 @@ export class Engine {
     this.fresh = true; // finding the first note takes everyone a moment
   }
 
-  targetsFrom(fromSec) {
+  targetsFrom(fromSec, held = false) {
     const c = this.comp;
     const tk = c.secToTick(fromSec);
     const at = new Map();
@@ -273,7 +273,9 @@ export class Engine {
       const t = Math.max(n.t, tk);
       (at.get(t) || at.set(t, []).get(t)).push(n);
     }
-    return [...at].sort((a, b) => a[0] - b[0]).map(([t, ns]) => ({ t, notes: ns, s: c.tickToSec(t), need: new Set(ns.map((n) => n.midi)), bar: ns[0].bar }));
+    const make = (t, ns, need) => ({ t, notes: ns, s: c.tickToSec(t), need: new Set(need.map((n) => n.midi)), bar: ns[0].bar });
+    // What is only held over from before a part begins need not be struck; `held` gives just that.
+    return [...at].sort((a, b) => a[0] - b[0]).map(([t, ns]) => { const now = ns.filter((n) => (n.t < t - 1) === held); return now.length ? make(t, ns, now) : null; }).filter(Boolean);
   }
 
   /** The next round of a loop, while waiting for each note. */

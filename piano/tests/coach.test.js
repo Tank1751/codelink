@@ -5,6 +5,8 @@ import { Coach, speedKeys } from '../js/coach.js';
 import { Engine } from '../js/engine.js';
 import { compile } from '../js/model.js';
 import { midi } from '../js/midi.js';
+import { audible } from '../js/mic.js';
+import { Through } from '../js/through.js';
 import { state } from '../js/store.js';
 import { stepsFor, planOf, chunkState, markStep, speedOf, nextUp, nextGoal, raiseGoal, noteKey, hardKeys, mixNext } from '../js/practice.js';
 import { drillSong } from '../js/drill.js';
@@ -14,12 +16,12 @@ globalThis.indexedDB ||= { open: () => ({}) }; // nothing is really saved here
 const settle = () => new Promise((ok) => setTimeout(ok, 2));
 
 /** Two bars of quarter notes at 60 bpm, a piano by cable, and a clock that is moved by hand. */
-async function table(mode, { loop = false, body = 'bar 1\nR: C4/4 D4/4 E4/4 F4/4\n' } = {}) {
+async function table(mode, { loop = false, bars = [0], body = 'bar 1\nR: C4/4 D4/4 E4/4 F4/4\n' } = {}) {
   midi.name = 'Test';
   const snd = { now: 10, latency: 0, unlock: async () => true, begin() {}, stop() {}, mute() {}, cutBacking() {}, click() {}, note() {}, band() {} };
   const eng = new Engine(snd);
   Object.assign(eng.opts, { loop, countIn: false });
-  eng.load(compile(song(body, 'title: T\nkey: 0\ntime: 4/4\ntempo: 60\n'), [0]));
+  eng.load(compile(song(body, 'title: T\nkey: 0\ntime: 4/4\ntempo: 60\n'), bars));
   clearInterval(eng.timer);
   const log = [];
   const rounds = [];
@@ -112,6 +114,75 @@ test('paused during the last note, the first note starts it over', async () => {
   await t.run(0.1);
   assert.deepEqual([...(t.c.aim?.need || [])], [60]);
   t.end();
+});
+
+test('stopped in the middle: the next note, the first of the bar or the first of the loop start it again', async () => {
+  const two = 'bar 1\nR: C4/4 D4/4 E4/4 F4/4\nbar 2\nR: G4/4 A4/4 B4/4 C5/4\n';
+  for (const [key, sec] of [[71, 6], [67, 4], [60, 0]]) {
+    const t = await table('wait', { loop: true, body: two, bars: [0, 1] });
+    t.eng.seek(960 * 0 + 480 * 5 + 200); // on the A
+    await t.run(0.1);
+    assert.deepEqual([...t.c.aim.need], [71]);
+    await t.press(62); assert.equal(t.eng.playing, false);
+    await t.press(key);
+    assert.equal(t.eng.playing, true, String(key));
+    assert.ok(Math.abs(t.eng.cur.from - sec) < 0.01, `${key} ${t.eng.cur.from}`);
+    t.end();
+  }
+});
+
+test('not in a loop: the very first note does not throw anyone back to the start of the song', async () => {
+  const t = await table('wait', { body: 'bar 1\nR: C4/4 D4/4 E4/4 F4/4\nbar 2\nR: G4/4 A4/4 B4/4 C5/4\n', bars: [0, 1] });
+  t.eng.seek(480 * 5 + 200); await t.run(0.1); await t.press(60);
+  assert.equal(t.eng.playing, false);
+  t.end();
+});
+
+test('lost: playing the first two notes again starts the loop over, one of them does not', async () => {
+  for (const mode of ['wait', 'keep']) {
+    const t = await table(mode, { loop: true, body: 'bar 1\nR: C4/4 D4/4 E4/4 F4/4\nbar 2\nR: G4/4 A4/4 B4/4 C5/4\n', bars: [0, 1] });
+    await t.run(0.1); await t.press(60); await t.run(1); await t.press(62); await t.run(1); await t.press(64);
+    await t.run(4.5); // stuck
+    const n = t.log.length;
+    await t.press(60); await t.run(0.8);
+    assert.equal(t.log.length, n, 'one note alone does nothing');
+    await t.press(62); await t.run(0.1);
+    assert.deepEqual(t.log.slice(n), ['begin', 'ok 62'], mode);
+    assert.equal([...t.c.aim.need][0], 64, mode);
+    t.end();
+  }
+});
+
+test('notes held over from before a part need not be struck, but may start it', async () => {
+  const body = 'bar 1\nR: r/4 r/4 r/4 E4/4~\nL: C3/1~\nbar 2\nR: E4/4 F4/4 G4/4 A4/4\nL: C3/2 D3/2\n';
+  for (const mode of ['wait', 'keep']) for (const keys of [[65], [48, 64]]) {
+    const t = await table(mode, { loop: true, body, bars: [0, 1] });
+    t.eng.setRange(1920, 3840);
+    await t.run(0.1);
+    assert.deepEqual([...t.c.aim.need], [65], mode);
+    for (const k of keys) await t.press(k);
+    await t.run(0.05);
+    assert.equal(t.eng.playing, true, `${mode} ${keys}`);
+    assert.equal([...t.c.aim.need].join(), keys.length > 1 ? '65' : '50,67', `${mode} ${keys}`);
+    t.end();
+  }
+});
+
+test('one hand alone is left out if known from another part, or if both hands are wanted at once', () => {
+  state.progress = {}; state.settings.goal = 0.8;
+  const a = { id: 'a', n: 1, R: true, L: true }; const b = { id: 'b', n: 2, R: true, L: true, likeL: [1] };
+  const chunks = [a, b];
+  const now = () => { const s = planOf('q', b, chunks); return s[chunkState('q', b, s).step].hands; };
+  assert.ok(!planOf('q', b, chunks).some((s) => s.skip));
+  state.progress.q = { last: 1, chunks: { a: { done: true, top: 0.8, v: 2, last: Date.now() } } };
+  assert.equal(planOf('q', b, chunks)[1].known, 1);
+  assert.equal(now(), 'R');
+  for (let i = 0; i < 3; i++) markStep('q', b, planOf('q', b, chunks), 'ok');
+  assert.equal(now(), 'RL');
+  delete state.progress.q.chunks.b;
+  state.settings.together = true;
+  assert.equal(now(), 'RL');
+  state.settings.together = false; state.progress = {};
 });
 
 test('only whole rounds count as rounds', async () => {
@@ -212,4 +283,37 @@ test('a mix never repeats the same part at once', () => {
   state.progress = { s: { last: 1, chunks: Object.fromEntries(chunks.map((c) => [c.id, { done: true, top: 0.8, v: 2, step: 9, ease: 0, last: Date.now() }])) } };
   let now = 1;
   for (let i = 0; i < 50; i++) { const c = mixNext('s', chunks, now); assert.notEqual(c.n, now); now = c.n; }
+});
+
+test('by ear, the octave on top of a chord is not insisted on', () => {
+  assert.deepEqual(audible([38, 45, 50]), [38, 45]);
+  assert.deepEqual(audible([50, 54, 57]), [50, 54, 57]);
+  assert.deepEqual(audible([60, 72]), [60, 72]);
+  assert.deepEqual(audible([33, 45]), [33]);
+});
+
+test('playing a song through: a note left out is noted, and the music follows', async () => {
+  const t = await table('wait', { body: 'bar 1\nR: C4/4 D4/4 E4/4 F4/4\nbar 2\nR: G4/4 A4/4 B4/4 C5/4\n', bars: [0, 1] });
+  t.c.through = true;
+  const run = new Through(t.eng.comp);
+  t.c.on.heard = (x, how) => run.note(x, how);
+  await t.run(0.1); await t.press(60); await t.run(0.6); await t.press(62); await t.run(0.6);
+  await t.press(65); await t.run(0.6); // E left out
+  assert.equal(t.eng.targets[0].notes[0].midi, 67);
+  await t.press(64); await t.run(0.3); // too late now, and no new mistake
+  for (const m of [67, 69, 71, 72]) { await t.press(m); await t.run(0.6); }
+  const r = run.report();
+  assert.deepEqual(r.bars[0].slice(1, 3), [0, 1]);
+  assert.deepEqual(r.bars[1], [0, 0, 0, 0]);
+  t.end();
+});
+
+test('weak bars: several slips are red, a small one is light, neighbours belong together', () => {
+  const comp = compile(song('bar 1\nR: C4/4 D4/4 E4/4 F4/4\nbar 2\nR: G4/4 A4/4 B4/4 C5/4\nbar 3\nR: C4/1\n', 'title: T\nkey: 0\ntime: 4/4\ntempo: 60\n'), [0, 1, 2]);
+  const run = new Through(comp);
+  const at = (b, i) => ({ t: b * 1920 + i * 480, notes: comp.notes.filter((n) => n.t === b * 1920 + i * 480) });
+  ['ok', 'slip', 'ok', 'ok'].forEach((h, i) => run.note(at(0, i), h));
+  ['bad', 'miss', 'slow', 'ok'].forEach((h, i) => run.note(at(1, i), h));
+  run.note(at(2, 0), 'ok');
+  assert.deepEqual(Object.values(run.report().bars).map((b) => b[0]), [1, 2, 0]);
 });

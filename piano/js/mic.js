@@ -3,6 +3,8 @@ import { Ear } from './ear.js';
 
 const SIZE = 8192;
 const STRICT = { easy: -1.2, normal: 0, strict: 0.9 };
+/** The upper note of an octave in a chord, or over a very low note, melts into the lower one: do not insist on hearing it. */
+export const audible = (need) => { const l = [...need]; const out = l.filter((m) => !l.includes(m - 12) || (l.length < 3 && m - 12 >= 37)); return out.length ? out : l; };
 class Mic {
   constructor() { this.buf = new Float32Array(SIZE); this.onlost = null; }
 
@@ -43,7 +45,7 @@ class Mic {
   strictness(name) { if (this.ear) this.ear.bar = STRICT[name] ?? 0; }
 
   /** Keys that work as switches; they are heard along with everything else. */
-  switches(midis) { this.highs = midis.map((m) => { const e = this.ear.side([m]); e.bar = 0; return e; }); }
+  switches(midis) { this.highs = midis.map((m) => { const e = this.ear.side([m]); e.bar = -1; return e; }); }
 
   /** Take in what sounded last. Call about every 25 ms. */
   take() {
