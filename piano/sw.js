@@ -1,6 +1,6 @@
 // Keeps the whole app on the phone so it opens offline.
 // Run "npm run stamp" after changing any file: phones fetch the new version only when this name changes.
-const CACHE = 'kanade-2773f96f1d';
+const CACHE = 'kanade-6b88ab1c0c';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'css/app.css', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'fonts/leland.woff2', 'fonts/figtree-latin-wght-normal.woff2', 'fonts/figtree-latin-ext-wght-normal.woff2',
   ...['add', 'analyze', 'app', 'bars', 'coach', 'demo', 'drill', 'ear', 'ear-net', 'ear-net2', 'editor', 'engine', 'fingering', 'harmony', 'import', 'keys', 'layout', 'mic', 'midi', 'model', 'omr', 'omr-glyphs', 'omr-rhythm', 'omr-worker', 'page', 'picker', 'player', 'practice', 'repeats', 'report', 'score', 'songprint', 'sound', 'stats', 'through', 'statspage', 'store', 'text', 'theory', 'ui'].map((n) => `js/${n}.js`),

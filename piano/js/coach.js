@@ -50,9 +50,10 @@ export class Coach {
     if (byEar && this.aim) {
       const { ear } = mic;
       if (!this.eng.playing) {
-        for (const a of this.alts) if (a.ear?.go()) { ear.heardAt = this.last = a.ear.struck; this.found(a.t, a.ear.struck - LAG); return; }
+        for (const a of this.alts) if (!a.later && a.ear?.go()) { ear.heardAt = this.last = a.ear.struck; this.found(a.t, a.ear.struck - LAG); return; }
       } else if (this.retry?.ear?.go()) { const at = this.retry.ear.struck; ear.heardAt = this.last = at; this.again(at - LAG); return; }
       if (ear.go()) { ear.heardAt = Math.max(ear.heardAt || 0, ear.struck); this.last = ear.struck; this.hit(ear.struck - LAG); return; }
+      if (!this.eng.playing) for (const a of this.alts) if (a.later && a.ear?.go()) { ear.heardAt = this.last = a.ear.struck; this.found(a.t, a.ear.struck - LAG); return; }
       if (this.ahead) for (const a of this.ahead) if (a.ear?.go() && this.soon(a, a.ear.struck - LAG)) { ear.heardAt = this.last = a.ear.struck; this.jump(a.t, a.ear.struck - LAG); return; }
       const o = ear.other();
       if (o && o.t > (this.last || 0) + 0.2 && !this.near(o.midi, o.t - LAG)) this.slip(o.midi, o.t - LAG);
@@ -120,6 +121,14 @@ export class Coach {
     this.held = null;
     this.look(main || null);
     this.alts = list.filter((o) => o !== main).map((t) => ({ t, left: new Set(t.need), ear: mic.on ? mic.ear.side(audible(t.need)) : null }));
+    // Playing through: nobody waits for a first note that went unheard, so the next few start it as well.
+    if (this.through && here) for (const t of eng.targetsFrom(here.s + 0.01).slice(0, 4)) {
+      if (list.some((o) => [...t.need].every((m) => o.notes.some((n) => n.midi === m)))) continue;
+      add(t);
+      const ear = mic.on ? mic.ear.side(audible(t.need)) : null;
+      if (ear) ear.bar = (mic.ear.bar || 0) + EXTRA;
+      this.alts.push({ t, left: new Set(t.need), ear, later: true });
+    }
   }
 
   /** The first notes were played. If they are only part of another possible beginning, wait a moment for the rest. */
@@ -163,12 +172,14 @@ export class Coach {
     this.held = null;
     this.on.begin();
     const { eng } = this;
+    const gone = this.through ? eng.targetsFrom(eng.sec).filter((o) => o.s < t.s - 0.01) : [];
     eng.sec = t.s;
     await eng.play({ at: at - this.sound.latency });
     this.starting = false;
     if (!eng.playing) return;
     this.okAt = this.sound.now;
     this.missed = 0;
+    for (const o of gone) this.on.heard?.(o, 'miss');
     this.on.ok(t);
     this.on.heard?.(t, 'ok');
     this.aim = null;

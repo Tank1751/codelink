@@ -813,7 +813,7 @@ export function openPlayer(song, params, home = null) {
   function partSheet() {
     eng.pause();
     const list = el('div.steps', steps.map((s, i) => el(`button.stepb${i === stepI ? '.on' : ''}${i < st.step ? '.did' : ''}`, { type: 'button', onclick: () => { box.close(); settle().then(() => goStep(i)); } },
-      el('b', s.label), el('small', s.known && i >= st.step ? `known from part ${s.known}` : s.speed - s.from > 0.04 ? `${pct(s.from)} to ${pct(s.speed)}` : pct(s.speed)), i < st.step ? el('span', { html: icon('check', 18) }) : null)));
+      el('b', s.label), el('small', s.known && s.skip ? `known from part ${s.known}` : s.speed - s.from > 0.04 ? `${pct(s.from)} to ${pct(s.speed)}` : pct(s.speed)), i < st.step ? el('span', { html: icon('check', 18) }) : null)));
     const box = sheet(`Part ${chunk.n}, ${barsText(chunk)}`, [el('p.muted.tight', [likeText(song, chunk), chunk.reasons.length ? reasonText(chunk.reasons) : 'Nothing tricky in this part'].filter(Boolean).map((t) => `${t}.`).join(' ')), list,
       steps.some((s) => s.hands === 'R') && steps.some((s) => s.hands === 'L') ? toggleRow('Start with both hands', 'For every new part. R and L at the top still give you one hand.', S.together, (v) => { S.together = v; saveSettings(); steps = planOf(song.id, chunk, chunks); if (v && !learned() && !steps[stepI].faster && st.step < 2) { box.close(); settle().then(() => pickHands({ R: true, L: true })); } }) : null]);
     list.querySelector('.on')?.scrollIntoView({ block: 'nearest' });

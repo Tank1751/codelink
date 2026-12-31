@@ -308,6 +308,20 @@ test('playing a song through: a note left out is noted, and the music follows', 
   t.end();
 });
 
+test('playing through: an unheard first note does not hold anyone up', async () => {
+  const t = await table('wait');
+  t.c.through = true;
+  const heard = [];
+  t.c.on.heard = (x, how) => heard.push(`${x.notes[0].midi} ${how}`);
+  await t.run(0.5);
+  await t.press(62);
+  assert.ok(t.eng.playing);
+  await t.run(0.8);
+  await t.press(64);
+  assert.deepEqual(heard, ['60 miss', '62 ok', '64 ok']);
+  t.end();
+});
+
 test('weak bars: several slips are red, a small one is light, neighbours belong together', () => {
   const comp = compile(song('bar 1\nR: C4/4 D4/4 E4/4 F4/4\nbar 2\nR: G4/4 A4/4 B4/4 C5/4\nbar 3\nR: C4/1\n', 'title: T\nkey: 0\ntime: 4/4\ntempo: 60\n'), [0, 1, 2]);
   const run = new Through(comp);
